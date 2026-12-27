@@ -30,6 +30,8 @@ namespace ps2_stubs
 
         uint32_t g_cdStReadTraceCount = 0u;
         CdStreamTimingState g_cdStreamTiming;
+        uint32_t g_cdReadCallback = 0u;
+        uint32_t g_cdReadCallbackGp = 0u;
 
         uint64_t currentCdStreamTick(PS2Runtime *runtime)
         {
@@ -204,6 +206,12 @@ namespace ps2_stubs
         return snapshot;
     }
 
+    void resetCdReadCallback()
+    {
+        g_cdReadCallback = 0u;
+        g_cdReadCallbackGp = 0u;
+    }
+
     void sceCdRead(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t a0 = getRegU32(ctx, 4); // usually lbn
@@ -317,6 +325,20 @@ namespace ps2_stubs
         {
             g_cdStreamingLbn = selected.lbn + selected.sectors;
             setReturnS32(ctx, 1); // command accepted/success
+            if (runtime && g_cdReadCallback != 0u && runtime->hasFunction(g_cdReadCallback))
+            {
+                constexpr uint32_t kCdFunctionRead = 1u;
+                GuestInvocation callback{};
+                callback.kind = GuestInvocationKind::CdCallback;
+                callback.context = *ctx;
+                callback.context.pc = g_cdReadCallback;
+                SET_GPR_U32(&callback.context, 4, kCdFunctionRead);
+                SET_GPR_U32(&callback.context, 28, g_cdReadCallbackGp);
+                SET_GPR_U32(&callback.context, 29, 0u);
+                SET_GPR_U32(&callback.context, 31, 0u);
+                // The read is complete. Let the stub return before dispatching the callback.
+                runtime->eeScheduler().queueInvocation(std::move(callback));
+            }
             return;
         }
 
@@ -355,7 +377,10 @@ namespace ps2_stubs
 
     void sceCdCallback(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        setReturnS32(ctx, 0);
+        const uint32_t previous = g_cdReadCallback;
+        g_cdReadCallback = getRegU32(ctx, 4);
+        g_cdReadCallbackGp = getRegU32(ctx, 28);
+        setReturnU32(ctx, previous);
     }
 
     void sceCdChangeThreadPriority(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

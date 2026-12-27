@@ -9,6 +9,7 @@
 
 namespace ps2_stubs
 {
+    void resetCdReadCallback();
 
     struct CdDebugFileEntry
     {
