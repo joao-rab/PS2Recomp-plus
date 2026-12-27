@@ -6,6 +6,7 @@
 #include "runtime/ee_scheduler.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -20,35 +21,6 @@ namespace ps2_stubs
     void sceSifLoadModule(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         ps2_syscalls::SifLoadModule(rdram, ctx, runtime);
-    }
-
-    void sceSifSendCmd(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        const uint32_t srcAddr = getRegU32(ctx, 7); // $a3
-        const uint32_t dstAddr = readStackU32(rdram, ctx, 16);
-        const uint32_t size = readStackU32(rdram, ctx, 20);
-        if (size != 0u && srcAddr != 0u && dstAddr != 0u)
-        {
-            std::vector<uint8_t> payload(size);
-            bool valid = runtime != nullptr;
-            for (uint32_t i = 0; i < size; ++i)
-            {
-                const uint8_t *src = getConstMemPtr(rdram, srcAddr + i);
-                if (!src)
-                {
-                    valid = false;
-                    break;
-                }
-                payload[i] = *src;
-            }
-            if (!valid || !runtime->writeIopMemory(dstAddr, payload.data(), payload.size()))
-            {
-                setReturnS32(ctx, 0);
-                return;
-            }
-        }
-
-        setReturnS32(ctx, 1);
     }
 
     namespace
@@ -220,6 +192,48 @@ namespace ps2_stubs
         }
     }
 
+    void sceSifSendCmd(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t command = getRegU32(ctx, 4);
+        const uint32_t packetAddress = getRegU32(ctx, 5);
+        const uint32_t packetSize = getRegU32(ctx, 6);
+        const uint32_t source = getRegU32(ctx, 7);
+        const uint32_t destination = readStackU32(rdram, ctx, 16);
+        const uint32_t size = readStackU32(rdram, ctx, 20);
+        std::array<uint8_t, ps2x::iop::kSifCommandMaxSize> packet{};
+        if (!runtime || packetAddress == 0u || packetSize < ps2x::iop::kSifCommandHeaderSize ||
+            packetSize > packet.size() || !readEeRange(rdram, packetAddress, packet.data(), packetSize) ||
+            size > 0x00FFFFFFu)
+        {
+            setReturnS32(ctx, 0);
+            return;
+        }
+
+        if (size != 0u)
+        {
+            if (source == 0u || destination == 0u || !runtime->isIopMemoryRange(destination, size))
+            {
+                setReturnS32(ctx, 0);
+                return;
+            }
+
+            std::vector<uint8_t> payload(size);
+            if (!readEeRange(rdram, source, payload.data(), size) ||
+                !runtime->writeIopMemory(destination, payload.data(), payload.size()))
+            {
+                setReturnS32(ctx, 0);
+                return;
+            }
+        }
+
+        const uint32_t sizeWord = packetSize | (size << 8u);
+        std::memcpy(packet.data(), &sizeWord, sizeof(sizeWord));
+        std::memcpy(packet.data() + 4u, &destination, sizeof(destination));
+        std::memcpy(packet.data() + 8u, &command, sizeof(command));
+        const bool sent = PS2IopTransport::sendCommand(runtime, rdram, packet.data(), packetSize);
+        setReturnU32(ctx, sent ? allocateSifDmaTransferId() : 0u);
+    }
+
     void resetSifState()
     {
         std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
@@ -232,7 +246,8 @@ namespace ps2_stubs
                             const void *packet,
                             size_t packetSize) noexcept
     {
-        if (!rdram || !runtime || !packet || packetSize < 16u || packetSize > 112u)
+        if (!rdram || !runtime || !packet || packetSize < ps2x::iop::kSifCommandHeaderSize ||
+            packetSize > ps2x::iop::kSifCommandMaxSize)
             return false;
 
         SifCmdHandler registered{};
@@ -674,25 +689,41 @@ namespace ps2_stubs
 
         std::array<Ps2SifDmaTransfer, 32u> pending{};
         uint32_t pendingCount = 0u;
+        struct CommandTransfer
+        {
+            std::array<uint8_t, ps2x::iop::kSifCommandMaxSize> data{};
+            uint32_t size = 0u;
+        };
+        std::vector<CommandTransfer> commands;
         bool ok = true;
         for (uint32_t i = 0; i < count; ++i)
         {
             const uint32_t entryAddr = dmatAddr + (i * static_cast<uint32_t>(sizeof(Ps2SifDmaTransfer)));
-            const uint8_t *entry = getConstMemPtr(rdram, entryAddr);
-            if (!entry)
+            Ps2SifDmaTransfer xfer{};
+            if (entryAddr < dmatAddr || !readEeRange(rdram, entryAddr, &xfer, sizeof(xfer)))
             {
                 ok = false;
                 break;
             }
-
-            Ps2SifDmaTransfer xfer{};
-            std::memcpy(&xfer, entry, sizeof(xfer));
             if (xfer.size <= 0)
             {
                 continue;
             }
 
             const uint32_t sizeBytes = static_cast<uint32_t>(xfer.size);
+            constexpr int32_t kSifCommandDmaAttr = 0x44;
+            if (xfer.attr == kSifCommandDmaAttr && sizeBytes >= ps2x::iop::kSifCommandHeaderSize &&
+                sizeBytes <= ps2x::iop::kSifCommandMaxSize && runtime)
+            {
+                CommandTransfer command;
+                if (readEeRange(rdram, xfer.src, command.data.data(), sizeBytes) &&
+                    command.data[0] >= ps2x::iop::kSifCommandHeaderSize && command.data[0] <= sizeBytes)
+                {
+                    command.size = sizeBytes;
+                    commands.push_back(command);
+                    continue;
+                }
+            }
             if (sizeBytes > PS2_RAM_SIZE)
             {
                 ok = false;
@@ -757,6 +788,10 @@ namespace ps2_stubs
             setReturnS32(ctx, 0);
             return;
         }
+
+        // Deliver commands after their companion data has reached IOP RAM.
+        for (const auto &command : commands)
+            (void)PS2IopTransport::sendCommand(runtime, rdram, command.data.data(), command.size);
 
         ps2_syscalls::dispatchDmacHandlersForCause(rdram, runtime, 5u);
 

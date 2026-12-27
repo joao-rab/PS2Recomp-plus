@@ -21,6 +21,8 @@ namespace ps2x::iop::detail
     void IopRpcBridge::reset()
     {
         m_servers.clear();
+        m_cmdHandlers.clear();
+        m_cmdPacket = 0u;
         m_nextDmaId = 1u;
         m_sifInitialized = false;
     }
@@ -145,18 +147,22 @@ namespace ps2x::iop::detail
         case 7:
         case 8:
         case 9:
-        case 10:
-        case 11:
         case 14: // InitRpc
         case 15:
         case 16:
             setV0(0);
             return true;
+        case 10: // sceSifAddCmdHandler
+            m_cmdHandlers[cpu.gpr[4]] = {cpu.gpr[5], cpu.gpr[6], cpu.gpr[28]};
+            setV0(0);
+            return true;
+        case 11: // sceSifRemoveCmdHandler
+            m_cmdHandlers.erase(cpu.gpr[4]);
+            setV0(0);
+            return true;
         case 12: // sceSifSendCmd
         case 13: // isceSifSendCmd
         {
-            constexpr uint32_t kHeaderSize = 16u;
-            constexpr uint32_t kMaxPacketSize = 112u;
             const uint32_t commandId = cpu.gpr[4];
             const uint32_t packetAddress = cpu.gpr[5];
             const uint32_t packetSize = cpu.gpr[6];
@@ -165,14 +171,14 @@ namespace ps2x::iop::detail
             const uint32_t extraDestination = m_memory.read32(stackPointer + 16u);
             const int32_t signedExtraSize = static_cast<int32_t>(m_memory.read32(stackPointer + 20u));
 
-            if (packetAddress == 0u || packetSize < kHeaderSize || packetSize > kMaxPacketSize ||
+            if (packetAddress == 0u || packetSize < kSifCommandHeaderSize || packetSize > kSifCommandMaxSize ||
                 !m_memory.ownsRamRange(packetAddress, packetSize))
             {
                 setV0(0u);
                 return true;
             }
 
-            std::array<uint8_t, kMaxPacketSize> packet{};
+            std::array<uint8_t, kSifCommandMaxSize> packet{};
             if (!m_memory.readRam(packetAddress, packet.data(), packetSize))
             {
                 setV0(0u);
@@ -337,6 +343,33 @@ namespace ps2x::iop::detail
         return result;
     }
 
+    bool IopRpcBridge::handleSifCommand(const void *packet, size_t size, IopGuestExecutor &executor)
+    {
+        if (!packet || size < kSifCommandHeaderSize || size > kSifCommandMaxSize)
+            return false;
+
+        const auto *bytes = static_cast<const uint8_t *>(packet);
+        // The low byte is the packet length before DMA padding.
+        const uint32_t packetSize = bytes[0];
+        if (packetSize < kSifCommandHeaderSize || packetSize > size)
+            return false;
+
+        uint32_t commandId = 0u;
+        std::memcpy(&commandId, bytes + 8u, sizeof(commandId));
+        const auto entry = m_cmdHandlers.find(commandId);
+        if (entry == m_cmdHandlers.end() || entry->second.function == 0u)
+            return true; // The DMA is complete even if the command has no handler.
+
+        const CmdHandler handler = entry->second;
+        if (m_cmdPacket == 0u)
+            m_cmdPacket = m_memory.allocate(kSifCommandMaxSize, 16u);
+        if (m_cmdPacket == 0u || !m_memory.writeRam(m_cmdPacket, packet, packetSize))
+            return false;
+
+        (void)executor.executeGuestFunction(handler.function, m_cmdPacket, handler.argument, 0u, 0u, handler.gp);
+        return true;
+    }
+
     void IopRpcBridge::onSifTransfer(const SifTransfer &transfer)
     {
         // The EE SIF transport owns the actual directional memory movement.
@@ -346,7 +379,7 @@ namespace ps2x::iop::detail
         (void)transfer;
     }
 
-    void IopRpcBridge::removeServersInRange(uint32_t base, uint32_t size)
+    void IopRpcBridge::removeHandlersInRange(uint32_t base, uint32_t size)
     {
         for (auto server = m_servers.begin(); server != m_servers.end();)
         {
@@ -356,6 +389,11 @@ namespace ps2x::iop::detail
             else
                 ++server;
         }
+        std::erase_if(m_cmdHandlers, [base, size](const auto &entry)
+                      {
+                          const uint32_t function = IopMemory::physicalAddress(entry.second.function);
+                          return function >= base && function - base < size;
+                      });
     }
 
     int IopRpcBridge::serverPriority(uint32_t sid) const noexcept

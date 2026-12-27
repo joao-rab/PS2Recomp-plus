@@ -699,6 +699,19 @@ namespace ps2x::iop::detail
             return rpc.handleRpc(request, *this);
         }
 
+        bool handleSifCommand(const void *packet, size_t size)
+        {
+            constexpr uint64_t kSliceCycles = 2048u;
+            const uint64_t deadline = totalCycles + kIopClockHz;
+            while (kernel.hasCriticalSectionInProgress())
+            {
+                if (totalCycles >= deadline)
+                    return false;
+                runCycles(kSliceCycles);
+            }
+            return rpc.handleSifCommand(packet, size, *this);
+        }
+
         void advanceSpu2()
         {
             constexpr size_t kFlushFrames = 512u;
@@ -845,7 +858,7 @@ namespace ps2x::iop::detail
                 return false;
             // A removable IRX normally exposes a stop entry through module metadata. We do not guess it; terminate owned execution and release the image cleanly.
             kernel.terminateThreadsInRange(it->second.base, it->second.size);
-            rpc.removeServersInRange(it->second.base, it->second.size);
+            rpc.removeHandlersInRange(it->second.base, it->second.size);
             imports.eraseRange(it->second.base, it->second.size);
             if (it->second.reserved)
                 (void)memory.freeAllocation(it->second.base);
@@ -961,6 +974,11 @@ namespace ps2x::iop::detail
     bool IopEmulator::hasRpcServer(uint32_t sid) const noexcept
     {
         return m_impl->rpc.hasServer(sid);
+    }
+
+    bool IopEmulator::handleSifCommand(const void *packet, size_t size)
+    {
+        return m_impl->handleSifCommand(packet, size);
     }
 
     void IopEmulator::onSifTransfer(const SifTransfer &transfer)

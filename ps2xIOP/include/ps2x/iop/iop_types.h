@@ -7,6 +7,9 @@
 
 namespace ps2x::iop
 {
+    constexpr uint32_t kSifCommandHeaderSize = 16u;
+    constexpr uint32_t kSifCommandMaxSize = 112u;
+
     struct GuestBuffer
     {
         uint32_t address = 0;

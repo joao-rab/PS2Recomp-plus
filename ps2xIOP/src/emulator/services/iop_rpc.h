@@ -50,7 +50,8 @@ namespace ps2x::iop::detail
         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);
         void onSifTransfer(const SifTransfer &transfer);
-        void removeServersInRange(uint32_t base, uint32_t size);
+        [[nodiscard]] bool handleSifCommand(const void *packet, size_t size, IopGuestExecutor &executor);
+        void removeHandlersInRange(uint32_t base, uint32_t size);
 
         [[nodiscard]] bool hasServer(uint32_t sid) const noexcept;
         // Priority of the thread that registered the server, or -1 if it was registered outside a thread.
@@ -77,5 +78,13 @@ namespace ps2x::iop::detail
         std::unordered_map<uint32_t, RpcServer> m_servers;
         uint32_t m_nextDmaId = 1u;
         bool m_sifInitialized = false;
+        struct CmdHandler
+        {
+            uint32_t function;
+            uint32_t argument;
+            uint32_t gp;
+        };
+        std::unordered_map<uint32_t, CmdHandler> m_cmdHandlers;
+        uint32_t m_cmdPacket = 0u;
     };
 }

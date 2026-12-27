@@ -33,6 +33,11 @@ public:
         return !runtime || runtime->canBindIopRpc(sid);
     }
 
+    [[nodiscard]] static bool sendCommand(PS2Runtime *runtime, uint8_t *rdram, const void *packet, size_t size)
+    {
+        return runtime && runtime->sendIopSifCommand(rdram, packet, size);
+    }
+
     static void notifyTransfer(
         PS2Runtime *runtime,
         uint8_t *rdram,
