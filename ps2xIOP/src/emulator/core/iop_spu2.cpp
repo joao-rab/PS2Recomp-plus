@@ -1,6 +1,7 @@
 #include "iop_spu2.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace ps2x::iop::detail
@@ -52,6 +53,24 @@ namespace ps2x::iop::detail
 
         constexpr int32_t kFilterPositive[5] = {0, 60, 115, 98, 122};
         constexpr int32_t kFilterNegative[5] = {0, 0, -52, -55, -60};
+
+        // Approximate the hardware's four-tap Gaussian interpolation with a normalized kernel.
+        const std::array<std::array<int32_t, 4>, 256> kInterpolation = []
+        {
+            std::array<std::array<int32_t, 4>, 256> table{};
+            for (int i = 0; i < 256; ++i)
+            {
+                const double f = i / 256.0;
+                const double distance[4] = {1.0 + f, f, 1.0 - f, 2.0 - f};
+                double weight[4]{};
+                double sum = 0.0;
+                for (int k = 0; k < 4; ++k)
+                    sum += weight[k] = std::exp(-distance[k] * distance[k] / (2.0 * 0.565 * 0.565));
+                for (int k = 0; k < 4; ++k)
+                    table[i][k] = static_cast<int32_t>(std::lrint(weight[k] / sum * 32767.0));
+            }
+            return table;
+        }();
 
         int32_t clamp16(int32_t value)
         {
@@ -360,8 +379,7 @@ namespace ps2x::iop::detail
             voice.pitchCounter = 0u;
             voice.sampleIndex = 28u;
             voice.history = {};
-            voice.previous = 0;
-            voice.current = 0;
+            voice.taps.fill(0);
             core.endFlags &= ~(1u << i);
         }
     }
@@ -614,14 +632,15 @@ namespace ps2x::iop::detail
                     while (voice.pitchCounter >= 0x1000u && voice.phase != Phase::Off)
                     {
                         voice.pitchCounter -= 0x1000u;
-                        voice.previous = voice.current;
-                        voice.current = nextSample(coreIndex, voice, i);
+                        const int32_t sample = nextSample(coreIndex, voice, i);
+                        voice.taps = {voice.taps[1], voice.taps[2], voice.taps[3], sample};
                     }
                     if (voice.phase == Phase::Off)
                         continue;
 
-                    const int32_t fraction = static_cast<int32_t>(voice.pitchCounter);
-                    const int32_t sample = voice.previous + (((voice.current - voice.previous) * fraction) >> 12);
+                    const auto &kernel = kInterpolation[voice.pitchCounter >> 4u];
+                    const int32_t sample = (voice.taps[0] * kernel[0] + voice.taps[1] * kernel[1] +
+                                            voice.taps[2] * kernel[2] + voice.taps[3] * kernel[3]) >> 15;
                     const int32_t value = (sample * voice.envelope) >> 15;
                     tickEnvelope(voice);
                     if ((vmixL & (1u << i)) != 0u)

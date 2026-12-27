@@ -1,10 +1,13 @@
 #include "ps2_audio_stream.h"
 
 #include "ps2_host_backend.h"
+#include "host_audio_compressor.h"
+#include "host_clock.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -63,13 +66,12 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
         queued = m_maxLatency;
     }
 
-    // Playback rate: 1.0 within 10% of the target, otherwise up to 5% faster (queue long) or slower
-    // (queue short). The rate only moves with the fill level, so steady producers converge quietly.
+    // Adjust the playback rate only enough to absorb drift between the guest and the device.
     double ratio = 1.0;
     if (m_targetLatency != 0u)
     {
-        constexpr double kDeadBand = 0.1;
-        constexpr double kMaxDeviation = 0.05;
+        constexpr double kDeadBand = 0.35;
+        constexpr double kMaxDeviation = 0.004;
         const double deviation = (static_cast<double>(queued) - static_cast<double>(m_targetLatency)) /
                                  static_cast<double>(m_targetLatency);
         if (deviation > kDeadBand || deviation < -kDeadBand)
@@ -114,16 +116,15 @@ size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
 namespace
 {
     constexpr unsigned int kSpu2SampleRate = 48000u;
-    // 250 ms of headroom, 40 ms to (re)start, playback rate held around 100 ms of queue, and never more
-    // than 200 ms behind the game. A 5% rate swing covers the few percent the IOP's emulated 48 kHz
-    // drifts from the device (fast at the title, slow when the EE misses vblanks) without cutting audio.
+    // Prebuffer about 70 ms after an underrun and target 100 ms of queued sound.
     constexpr size_t kRingFrames = kSpu2SampleRate / 4u;
-    constexpr size_t kPrebufferFrames = kSpu2SampleRate / 25u;
+    constexpr size_t kPrebufferFrames = kSpu2SampleRate / 14u;
     constexpr size_t kTargetLatencyFrames = kSpu2SampleRate / 10u;
     constexpr size_t kMaxLatencyFrames = kSpu2SampleRate / 5u;
 
     // raylib audio callbacks carry no user pointer.
     std::atomic<Spu2FrameRing *> g_activeRing{nullptr};
+    float g_playbackGain = 1.0f; // Owned by the audio callback while the stream is active.
 
 #if !defined(PLATFORM_VITA)
     void fillHostAudio(void *buffer, unsigned int frames)
@@ -134,7 +135,17 @@ namespace
             std::memset(buffer, 0, static_cast<size_t>(frames) * 2u * sizeof(int16_t));
             return;
         }
-        ring->pop(static_cast<int16_t *>(buffer), frames);
+        auto *output = static_cast<int16_t *>(buffer);
+        ring->pop(output, frames);
+        const float target = static_cast<float>(hostclock::volumePercent()) / 100.0f;
+        if (g_playbackGain == 1.0f && target == 1.0f)
+            return;
+        for (unsigned int frame = 0; frame < frames; ++frame)
+        {
+            g_playbackGain += std::clamp(target - g_playbackGain, -0.002f, 0.002f);
+            output[frame * 2u] = static_cast<int16_t>(output[frame * 2u] * g_playbackGain);
+            output[frame * 2u + 1u] = static_cast<int16_t>(output[frame * 2u + 1u] * g_playbackGain);
+        }
     }
 #endif
 }
@@ -166,6 +177,12 @@ struct Spu2AudioOutput::Impl
     Spu2FrameRing ring{kRingFrames, kPrebufferFrames, kMaxLatencyFrames, kTargetLatencyFrames};
     bool started = false;
     bool unavailable = false;
+    AudioCompressor compressor;
+    std::vector<int16_t> compressed;
+    double measuredRate = 1.0;
+    uint64_t measuredFrames = 0;
+    hostclock::Clock::time_point sampleStart{};
+    bool fastForward = false;
 #if !defined(PLATFORM_VITA)
     AudioStream stream{};
 #endif
@@ -184,6 +201,7 @@ struct Spu2AudioOutput::Impl
             unavailable = true;
             return;
         }
+        g_playbackGain = 1.0f;
         g_activeRing.store(&ring, std::memory_order_release);
         SetAudioStreamCallback(stream, &fillHostAudio);
         PlayAudioStream(stream);
@@ -277,6 +295,8 @@ namespace
 
 void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
 {
+    if (!samples || !frames)
+        return;
     static Spu2WavCapture capture;
     capture.append(samples, frames);
     if (!m_impl->started && !m_impl->unavailable)
@@ -284,6 +304,36 @@ void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
     if (m_impl->started)
     {
         g_pushedFrames.fetch_add(frames, std::memory_order_relaxed);
-        m_impl->ring.push(samples, frames);
+        if (hostclock::speedPercent() <= 100u)
+        {
+            if (m_impl->fastForward)
+                m_impl->compressor.reset();
+            m_impl->fastForward = false;
+            m_impl->ring.push(samples, frames);
+            return;
+        }
+
+        const auto now = hostclock::Clock::now();
+        if (!m_impl->fastForward)
+        {
+            m_impl->fastForward = true;
+            m_impl->measuredRate = hostclock::speedPercent() / 100.0;
+            m_impl->measuredFrames = 0;
+            m_impl->sampleStart = now;
+        }
+        m_impl->measuredFrames += frames;
+        if (const double seconds = std::chrono::duration<double>(now - m_impl->sampleStart).count(); seconds >= 0.1)
+        {
+            const double rate = m_impl->measuredFrames / seconds / kSpu2SampleRate;
+            m_impl->measuredRate += (rate - m_impl->measuredRate) * 0.5;
+            m_impl->measuredFrames = 0;
+            m_impl->sampleStart = now;
+        }
+
+        const double fill = static_cast<double>(m_impl->ring.available()) / kTargetLatencyFrames;
+        const double rate = std::clamp(m_impl->measuredRate * (0.8 + 0.2 * fill), 1.0, 8.0);
+        m_impl->compressor.process(samples, frames, rate, m_impl->compressed);
+        if (!m_impl->compressed.empty())
+            m_impl->ring.push(m_impl->compressed.data(), m_impl->compressed.size() / 2u);
     }
 }

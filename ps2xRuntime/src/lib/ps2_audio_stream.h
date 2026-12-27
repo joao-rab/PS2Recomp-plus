@@ -22,7 +22,7 @@ public:
     // Consumer side. Always fills `frames`, padding with silence. After running dry it waits for
     // `prebufferFrames` before resuming, so a slow producer gives gaps instead of a buzz of tiny chunks;
     // beyond `maxLatencyFrames` queued, the oldest frames are skipped to keep audio in sync. With a
-    // target latency, playback speeds up or slows down by up to 5% to hold the queue near it.
+    // target latency, playback speeds up or slows down by up to 0.4% to hold the queue near it.
     // Returns the frames produced.
     size_t pop(int16_t *out, size_t frames);
 

@@ -97,8 +97,7 @@ namespace ps2x::iop::detail
             uint32_t sampleIndex = 28u;
             std::array<int16_t, 28> samples{};
             AdpcmHistory history;
-            int32_t previous = 0;
-            int32_t current = 0;
+            std::array<int32_t, 4> taps{};
         };
 
         struct AutoDma
