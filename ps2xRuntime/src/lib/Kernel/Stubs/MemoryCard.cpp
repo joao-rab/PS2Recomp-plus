@@ -90,6 +90,7 @@ namespace ps2_stubs
         std::unordered_map<int32_t, McOpenFile> g_mcFiles;
         std::array<McPortState, 2> g_mcPorts{};
         int32_t g_cvMcFileCursor = 0;
+        std::array<size_t, 2> g_mcNextEntry{};
 
         constexpr int32_t kCvMcSaveFileBytes = 0x838;
         constexpr int32_t kCvMcConfigFileBytes = 0x34;
@@ -638,6 +639,7 @@ namespace ps2_stubs
             g_mcLastCmd = 0;
             g_mcLastResult = 0;
             g_mcCommandPending = false;
+            g_mcNextEntry.fill(0u);
             for (McPortState &state : g_mcPorts)
             {
                 state.currentDir = "/";
@@ -699,6 +701,7 @@ namespace ps2_stubs
         const int32_t port = static_cast<int32_t>(getRegU32(ctx, 4));
         const int32_t slot = static_cast<int32_t>(getRegU32(ctx, 5));
         const std::string rawPath = readPs2CStringBounded(rdram, getRegU32(ctx, 6), kMcMaxPathLen);
+        const int32_t mode = static_cast<int32_t>(getRegU32(ctx, 7));
         const int32_t maxEntries = static_cast<int32_t>(getRegU32(ctx, 8));
         const uint32_t tableAddr = getRegU32(ctx, 9);
 
@@ -821,15 +824,22 @@ namespace ps2_stubs
                             entries.push_back(tableEntry);
                         }
 
-                        const size_t entryCount =
-                            std::min(entries.size(), maxEntries > 0 ? static_cast<size_t>(maxEntries) : 0u);
-                        if (entryCount == 0u || tableAddr == 0u)
+                        size_t &nextEntry = g_mcNextEntry[static_cast<size_t>(port)];
+                        const size_t first = mode == 0 ? 0u : std::min(nextEntry, entries.size());
+                        const size_t remaining = entries.size() - first;
+                        // A negative limit asks for the count without changing the table or the listing cursor.
+                        const size_t entryCount = maxEntries < 0 ? remaining :
+                            std::min(remaining, static_cast<size_t>(maxEntries));
+                        if (maxEntries < 0 || entryCount == 0u || tableAddr == 0u)
                         {
+                            if (maxEntries >= 0 && mode == 0)
+                                nextEntry = 0u;
                             result = static_cast<int32_t>(entryCount);
                         }
                         else if (uint8_t *dst = getMemPtr(rdram, tableAddr))
                         {
-                            std::memcpy(dst, entries.data(), entryCount * sizeof(SceMcTblGetDir));
+                            std::memcpy(dst, entries.data() + first, entryCount * sizeof(SceMcTblGetDir));
+                            nextEntry = first + entryCount;
                             result = static_cast<int32_t>(entryCount);
                         }
                         else
@@ -925,6 +935,7 @@ namespace ps2_stubs
             g_mcLastCmd = 0;
             g_mcLastResult = 0;
             g_mcCommandPending = false;
+            g_mcNextEntry.fill(0u);
             for (McPortState &state : g_mcPorts)
             {
                 state.currentDir = "/";
