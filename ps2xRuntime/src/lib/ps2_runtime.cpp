@@ -2644,17 +2644,35 @@ void PS2Runtime::run()
 
     const char *renderer = std::getenv("PS2X_GS");
     const bool wantsVulkan = renderer && std::strcmp(renderer, "vulkan") == 0;
+    const auto enabled = [](const char *name)
+    {
+        const char *value = std::getenv(name);
+        return value && std::strcmp(value, "1") == 0;
+    };
+    GSTexturePackOptions textures;
+    if (!gameStorageKey().empty())
+    {
+        const char *root = std::getenv("PS2X_TEXTURE_ROOT");
+        textures.directory = std::filesystem::path(root && *root ? root : "textures") / gameStorageKey();
+    }
+    textures.replace = enabled("PS2X_TEXTURE_REPLACE");
+    textures.dump = enabled("PS2X_TEXTURE_DUMP");
+    if (textures.directory.empty() && (textures.replace || textures.dump))
+        std::cerr << "[texture-pack] No game storage key is available" << std::endl;
+
     SDL_Window *nativeWindow = m_sdlHost ? m_sdlHost->vulkanWindow() : nullptr;
-    const bool nativeVulkan = nativeWindow && m_gs.startVulkanRenderer(nativeWindow);
+    const bool nativeVulkan = nativeWindow && m_gs.startVulkanRenderer(nativeWindow, textures);
     if (nativeWindow && !nativeVulkan)
     {
         std::cerr << "[sdl-vulkan] Native presentation unavailable, using the SDL texture presenter" << std::endl;
         if (!m_sdlHost->usePixelPresentation())
             throw std::runtime_error("Cannot create the SDL texture presenter");
     }
-    const bool usingVulkan = nativeVulkan || (wantsVulkan && m_gs.startVulkanRenderer());
+    const bool usingVulkan = nativeVulkan || (wantsVulkan && m_gs.startVulkanRenderer(nullptr, textures));
     if (wantsVulkan && !usingVulkan)
         std::cerr << "[vulkan-gs] backend unavailable, using the CPU rasterizer" << std::endl;
+    if (!usingVulkan && (textures.replace || textures.dump))
+        std::cerr << "[texture-pack] Texture packs require the Vulkan renderer" << std::endl;
 
     // The CPU backend can rasterize asynchronously unless PS2X_GS_ASYNC=0.
     if (!usingVulkan)

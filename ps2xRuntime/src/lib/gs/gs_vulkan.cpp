@@ -5,6 +5,7 @@
 #if defined(PS2X_HAVE_VULKAN_GS)
 #include "gs_gif_stream.h"
 #include "gs_texture_memory.h"
+#include "gs_texture_pack.h"
 #include "gs_interface.hpp"
 #include "ThreadNaming.h"
 #include "context.hpp"
@@ -141,9 +142,11 @@ struct GSVulkanBackend::Impl
     hostclock::Clock::time_point lastPresent{};
 #endif
     Vulkan::Device *device = &standaloneDevice;
+    std::unique_ptr<GSTextureMemory> textureMemory;
+    std::unique_ptr<GSTexturePack> texturePack;
+    std::filesystem::path textureDirectory;
     GSInterface gs;
     RegisterState initialRegisters{};
-    std::unique_ptr<GSTextureMemory> textureMemory;
     int scale = 1;
     int textureFilter = 0;
     bool profile = false, measurePasses = false;
@@ -181,7 +184,7 @@ struct GSVulkanBackend::Impl
     std::exception_ptr failure;
     std::thread worker;
 
-    bool initialize(std::span<const uint8_t> vram, SDL_Window *window)
+    bool initialize(std::span<const uint8_t> vram, SDL_Window *window, const GSTexturePackOptions &textures)
     {
         if (vram.size() != kVramBytes || !Vulkan::Context::init_loader(nullptr))
             return false;
@@ -236,16 +239,48 @@ struct GSVulkanBackend::Impl
         gs.write_register(RegisterAddr::PRMODECONT, uint64_t{1});
         gs.write_register(RegisterAddr::COLCLAMP, uint64_t{1});
         initialRegisters = gs.get_register_state();
+        textureDirectory = textures.directory;
         if (optionEnabled("PS2X_VK_OPACITY_PROOF"))
         {
             textureMemory = std::make_unique<GSTextureMemory>(vram, true);
             gs.set_texture_watch(textureMemory.get());
         }
+        if (textures.replace || textures.dump)
+            configureTextures(textures.replace, textures.dump, vram);
         applyHacks();
         std::fprintf(stderr, "[vulkan-gs] %s, %dx scanout\n",
                      device->get_gpu_properties().deviceName, scale);
         worker = std::thread([this] { run(); });
         return true;
+    }
+
+    bool configureTextures(bool replace, bool dump, std::span<const uint8_t> initial = {})
+    {
+        if (!texturePack && !replace && !dump)
+            return true;
+        if (textureDirectory.empty())
+            return false;
+
+        gs.set_texture_replacement_interface(nullptr);
+        try
+        {
+            if (!textureMemory)
+            {
+                textureMemory = std::make_unique<GSTextureMemory>(initial, false);
+                gs.set_texture_watch(textureMemory.get());
+            }
+            if (!texturePack)
+                texturePack = std::make_unique<GSTexturePack>(textureDirectory, *textureMemory);
+            const bool configured = texturePack->setModes(replace, dump);
+            if (texturePack->active())
+                gs.set_texture_replacement_interface(texturePack.get());
+            return configured;
+        }
+        catch (const std::exception &error)
+        {
+            std::fprintf(stderr, "[texture-pack] Setup failed: %s\n", error.what());
+            return false;
+        }
     }
 
     ~Impl()
@@ -582,12 +617,13 @@ struct GSVulkanBackend::Impl
 GSVulkanBackend::GSVulkanBackend(std::unique_ptr<Impl> impl) : m_impl(std::move(impl)) {}
 GSVulkanBackend::~GSVulkanBackend() = default;
 
-std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t> vram, SDL_Window *window)
+std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t> vram, SDL_Window *window,
+                                                        const GSTexturePackOptions &textures)
 {
     try
     {
         auto impl = std::make_unique<Impl>();
-        if (impl->initialize(vram, window))
+        if (impl->initialize(vram, window, textures))
             return std::unique_ptr<GSVulkanBackend>(new GSVulkanBackend(std::move(impl)));
     }
     catch (const std::exception &error)
@@ -595,6 +631,15 @@ std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t
         std::fprintf(stderr, "[vulkan-gs] initialization failed: %s\n", error.what());
     }
     return nullptr;
+}
+
+bool GSVulkanBackend::setTexturePackModes(bool replace, bool dump)
+{
+    return m_impl->call([&]
+    {
+        m_impl->gs.invalidate_all_cached_textures();
+        return m_impl->configureTextures(replace, dump);
+    });
 }
 
 void GSVulkanBackend::setWindowExtent(uint32_t width, uint32_t height)
@@ -783,7 +828,9 @@ bool GSVulkanBackend::copyFrame(std::vector<uint8_t> &out, uint32_t &width, uint
 struct GSVulkanBackend::Impl {};
 GSVulkanBackend::GSVulkanBackend(std::unique_ptr<Impl> impl) : m_impl(std::move(impl)) {}
 GSVulkanBackend::~GSVulkanBackend() = default;
-std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t>, SDL_Window *) { return nullptr; }
+std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t>, SDL_Window *,
+                                                        const GSTexturePackOptions &) { return nullptr; }
+bool GSVulkanBackend::setTexturePackModes(bool, bool) { return false; }
 void GSVulkanBackend::setWindowExtent(uint32_t, uint32_t) {}
 void GSVulkanBackend::submitGif(std::span<const uint8_t>) {}
 void GSVulkanBackend::writeRegister(uint8_t, uint64_t) {}

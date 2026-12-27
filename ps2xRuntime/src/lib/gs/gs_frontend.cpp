@@ -120,7 +120,7 @@ GS::GS()
 
 GS::~GS() = default;
 
-bool GS::startVulkanRenderer(SDL_Window *window)
+bool GS::startVulkanRenderer(SDL_Window *window, const GSTexturePackOptions &textures)
 {
     std::scoped_lock lock(m_stateMutex, m_backendLifetimeMutex);
     if (m_vulkan)
@@ -129,8 +129,14 @@ bool GS::startVulkanRenderer(SDL_Window *window)
         return false;
     m_backend->Flush();
     m_backend->Sync(GSSyncReason::DebugReadback);
-    m_vulkan = GSVulkanBackend::create({m_localMemoryStorage, m_localMemorySize}, window);
+    m_vulkan = GSVulkanBackend::create({m_localMemoryStorage, m_localMemorySize}, window, textures);
     return m_vulkan != nullptr;
+}
+
+bool GS::setTexturePackModes(bool replace, bool dump)
+{
+    std::lock_guard lock(m_stateMutex);
+    return m_vulkan && m_vulkan->setTexturePackModes(replace, dump);
 }
 
 void GS::setVulkanWindowExtent(uint32_t width, uint32_t height)

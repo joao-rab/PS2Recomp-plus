@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "runtime/gs/gs_backend.h"
+#include "runtime/gs/gs_texture_options.h"
 
 class GSVulkanBackend;
 struct SDL_Window;
@@ -110,7 +111,8 @@ public:
     void setRasterBackend(std::unique_ptr<GSRasterBackend> backend);
 
     // Select Vulkan before starting the EE. The CPU rasterizer remains available if initialization fails.
-    bool startVulkanRenderer(SDL_Window *window = nullptr);
+    bool startVulkanRenderer(SDL_Window *window = nullptr, const GSTexturePackOptions &textures = {});
+    bool setTexturePackModes(bool replace, bool dump);
     void setVulkanWindowExtent(uint32_t width, uint32_t height);
     void stopVulkanRenderer();
     [[nodiscard]] bool usesVulkanRenderer() const;

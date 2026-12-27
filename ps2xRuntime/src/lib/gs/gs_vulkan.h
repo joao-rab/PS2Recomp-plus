@@ -1,6 +1,7 @@
 #pragma once
 
 #include "runtime/gs/gs_types.h"
+#include "runtime/gs/gs_texture_options.h"
 
 #include <cstdint>
 #include <memory>
@@ -12,7 +13,9 @@ struct SDL_Window;
 class GSVulkanBackend
 {
 public:
-    static std::unique_ptr<GSVulkanBackend> create(std::span<const uint8_t> vram, SDL_Window *window);
+    static std::unique_ptr<GSVulkanBackend> create(std::span<const uint8_t> vram, SDL_Window *window,
+                                                 const GSTexturePackOptions &textures);
+    bool setTexturePackModes(bool replace, bool dump);
     void setWindowExtent(uint32_t width, uint32_t height);
     ~GSVulkanBackend();
 
