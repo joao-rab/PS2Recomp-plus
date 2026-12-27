@@ -1381,7 +1381,7 @@ void GSRenderer::recycle_image_handle(Vulkan::ImageHandle image)
 	// [texreplace] a host replacement image is owned by the host (its cache keeps it alive) and is sampled as the whole
 	// PS2 texture. Pooling it would hand it out as storage for the next texture of the same size: the VRAM decode
 	// overwrites the replacement, and the new texture inherits the "replaced" sampling (whole-texture scale, per-sample).
-	if (replaced_images.count(&*image) != 0)
+	if (is_replaced_image(&*image))
 		return;
 	// Have to defer this until render pass is flushed, since an invalidate doesn't mean the texture is
 	// immune from reuse.
@@ -1450,7 +1450,8 @@ Vulkan::ImageHandle GSRenderer::create_cached_texture(const TextureDescriptor &d
 	{
 		img = replacement_iface->replace(desc, replacement_tex0, replacement_texclut, replacement_texa, replacement_clamp, *device);
 		replaced = bool(img);
-		if (replaced) replaced_images.insert(&*img);
+		if (replaced)
+			img->set_client_tag(ReplacementImageTag);
 	}
 	if (!img)
 		img = pull_image_handle_from_slab(desc.rect.width, desc.rect.height, desc.rect.levels, desc.samples);
@@ -1502,7 +1503,7 @@ Vulkan::ImageHandle GSRenderer::create_cached_texture(const TextureDescriptor &d
 	barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
 	barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS };
 
-	if (!replaced)   // [texreplace] the host image already holds its pixels in GENERAL; an UNDEFINED transition would discard them
+	if (!replaced)   // Replacement images already have valid sampled contents.
 		pre_image_barriers.push_back(barrier);
 
 	barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;

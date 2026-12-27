@@ -463,6 +463,9 @@ public:
 		return swapchain_layout;
 	}
 
+	uint32_t get_client_tag() const { return client_tag; }
+	void set_client_tag(uint32_t tag) { client_tag = tag; }
+
 	void set_swapchain_layout(VkImageLayout layout)
 	{
 		swapchain_layout = layout;
@@ -515,6 +518,7 @@ private:
 	DeviceAllocation alloc;
 	ImageCreateInfo create_info;
 
+	uint32_t client_tag = 0;
 	VkImageLayout swapchain_layout = VK_IMAGE_LAYOUT_UNDEFINED;
 	VkSurfaceTransformFlagBitsKHR surface_transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
 	bool owns_image = true;

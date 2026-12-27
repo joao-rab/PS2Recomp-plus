@@ -115,7 +115,8 @@ struct TextureDescriptor
 		       texa.bits == other.texa.bits &&
 		       clamp.bits == other.clamp.bits &&
 		       palette_bank == other.palette_bank &&
-		       samples == other.samples;
+		       samples == other.samples &&
+		       alpha_only_write == other.alpha_only_write;
 	}
 
 	inline bool operator!=(const TextureDescriptor &other) const
@@ -265,9 +266,8 @@ public:
 	void set_texture_replacement_interface(TextureReplacementInterface *iface) { replacement_iface = iface; }
 	void set_texture_replacement_source(uint64_t tex0, uint64_t texclut, uint64_t texa, uint64_t clamp)
 	{ replacement_tex0 = tex0; replacement_texclut = texclut; replacement_texa = texa; replacement_clamp = clamp; }
-	// A host image covers the WHOLE PS2 texture at its own resolution (never the cached crop): the sampling setup must
-	// normalise by the PS2 size with no rect offset. Pointers stay valid: the host keeps its images alive.
-	bool is_replaced_image(const Vulkan::Image *img) const { return replaced_images.count(img) != 0; }   // [texreplace]
+	// A replacement covers the entire guest texture at the pack's resolution.
+	bool is_replaced_image(const Vulkan::Image *img) const { return img->get_client_tag() == ReplacementImageTag; }
 	explicit GSRenderer(PageTracker &tracker);
 	bool init(Vulkan::Device *device, const GSOptions &options);
 	~GSRenderer();
@@ -480,7 +480,7 @@ private:
 	void upload_texture(const TextureUpload &upload);
 	TextureReplacementInterface *replacement_iface = nullptr;
 	uint64_t replacement_tex0 = 0, replacement_texclut = 0, replacement_texa = 0, replacement_clamp = 0;
-	std::unordered_set<const Vulkan::Image *> replaced_images;
+	enum : uint32_t { ReplacementImageTag = 1u };
 	void bind_textures(Vulkan::CommandBuffer &cmd, const RenderPass &rp);
 
 	bool bound_texture_has_array = false;

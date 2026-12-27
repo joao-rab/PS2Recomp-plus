@@ -4526,6 +4526,8 @@ void GSInterface::invalidate_all_cached_textures()
 {
 	flush();
 	tracker.invalidate_all_textures();
+	state_tracker.last_texture_index = UINT32_MAX;
+	mark_texture_state_dirty();
 }
 
 void GSInterface::flush()
