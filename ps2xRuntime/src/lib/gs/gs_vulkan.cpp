@@ -11,6 +11,11 @@
 #include "device.hpp"
 #include "thread_id.hpp"
 #include "runtime/gs/gs_cpu_backend.h"
+#include "../host_clock.h"
+
+#if defined(PS2X_HAVE_SDL_HOST)
+#include "../host/presenter_vulkan.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -62,6 +67,7 @@ namespace
     struct Frame
     {
         std::vector<uint8_t> pixels;
+        Vulkan::ImageHandle image;
         uint32_t width = 0, height = 0;
         uint32_t displayPage = 0, sourcePage = 0;
         bool usedBlitSource = false;
@@ -129,7 +135,12 @@ namespace
 struct GSVulkanBackend::Impl
 {
     Vulkan::Context context;
-    Vulkan::Device device;
+    Vulkan::Device standaloneDevice;
+#if defined(PS2X_HAVE_SDL_HOST)
+    std::unique_ptr<SdlVulkanPresenter> presenter;
+    hostclock::Clock::time_point lastPresent{};
+#endif
+    Vulkan::Device *device = &standaloneDevice;
     GSInterface gs;
     RegisterState initialRegisters{};
     std::unique_ptr<GSVramOpacity> opacity;
@@ -169,22 +180,36 @@ struct GSVulkanBackend::Impl
     std::exception_ptr failure;
     std::thread worker;
 
-    bool initialize(std::span<const uint8_t> vram)
+    bool initialize(std::span<const uint8_t> vram, SDL_Window *window)
     {
         if (vram.size() != kVramBytes || !Vulkan::Context::init_loader(nullptr))
             return false;
 
         Util::register_thread_index(0);
-        context.set_num_thread_indices(1);
-        constexpr Vulkan::ContextCreationFlags flags = Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
-                                                       Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT |
-                                                       Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT;
-        if (!context.init_instance_and_device(nullptr, 0, nullptr, 0, flags))
-            return false;
-
-        device.set_context(context);
         const char *contexts = std::getenv("PS2X_FRAMECTX");
-        device.init_frame_contexts(contexts ? std::clamp(std::atoi(contexts), 2, 16) : 3);
+        const unsigned frameContexts = contexts ? std::clamp(std::atoi(contexts), 2, 16) : 3;
+        if (window)
+        {
+#if defined(PS2X_HAVE_SDL_HOST)
+            presenter = std::make_unique<SdlVulkanPresenter>(window);
+            if (!presenter->initialize(frameContexts))
+                return false;
+            device = &presenter->device();
+#else
+            return false;
+#endif
+        }
+        else
+        {
+            context.set_num_thread_indices(1);
+            constexpr Vulkan::ContextCreationFlags flags = Vulkan::CONTEXT_CREATION_ENABLE_PUSH_DESCRIPTOR_BIT |
+                                                           Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT |
+                                                           Vulkan::CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT;
+            if (!context.init_instance_and_device(nullptr, 0, nullptr, 0, flags))
+                return false;
+            standaloneDevice.set_context(context);
+            standaloneDevice.init_frame_contexts(frameContexts);
+        }
         scale = requestedScale();
         if (const char *filter = std::getenv("PS2X_VK_TEXTURE_FILTER"))
             textureFilter = std::clamp(std::atoi(filter), 0, 2);
@@ -195,7 +220,7 @@ struct GSVulkanBackend::Impl
         options.super_sampling = samplingFor(scale);
         options.dynamic_super_sampling = true;
         options.super_sampled_textures = scale >= 2;
-        if (!gs.init(&device, options))
+        if (!gs.init(device, options))
             return false;
 
         DebugMode debug{};
@@ -217,7 +242,7 @@ struct GSVulkanBackend::Impl
         }
         applyHacks();
         std::fprintf(stderr, "[vulkan-gs] %s, %dx scanout\n",
-                     device.get_gpu_properties().deviceName, scale);
+                     device->get_gpu_properties().deviceName, scale);
         worker = std::thread([this] { run(); });
         return true;
     }
@@ -295,7 +320,7 @@ struct GSVulkanBackend::Impl
                 queueSpace.notify_all();
             }
             gs.flush();
-            device.wait_idle();
+            device->wait_idle();
         }
         catch (...)
         {
@@ -343,7 +368,7 @@ struct GSVulkanBackend::Impl
         VSyncInfo info{};
         info.phase = static_cast<uint32_t>(request.vsyncTick & 1u);
         info.dst_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        info.dst_stage = VK_PIPELINE_STAGE_2_COPY_BIT;
+        info.dst_stage = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
         info.dst_access = VK_ACCESS_2_TRANSFER_READ_BIT;
         info.force_progressive = enhanced;
         info.anti_blur = enhanced && singleCircuit;
@@ -357,6 +382,18 @@ struct GSVulkanBackend::Impl
 
         const uint32_t width = image.image->get_width();
         const uint32_t height = image.image->get_height();
+        out.width = width;
+        out.height = height;
+        out.displayPage = out.sourcePage = static_cast<uint32_t>(((request.pmode & 1u) ?
+                                  request.dispfb1 : request.dispfb2) & 0x1FFu);
+        out.usedBlitSource = false;
+#if defined(PS2X_HAVE_SDL_HOST)
+        if (presenter)
+        {
+            out.image = image.image;
+            return true;
+        }
+#endif
         const uint64_t bytes = uint64_t(width) * height * 4u;
         if (!readback || readbackSize < bytes)
         {
@@ -364,27 +401,27 @@ struct GSVulkanBackend::Impl
             buffer.domain = Vulkan::BufferDomain::CachedHost;
             buffer.size = bytes;
             buffer.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-            readback = device.create_buffer(buffer);
+            readback = device->create_buffer(buffer);
             if (!readback)
                 return false;
             readbackSize = bytes;
         }
 
-        auto commands = device.request_command_buffer();
+        auto commands = device->request_command_buffer();
         commands->copy_image_to_buffer(*readback, *image.image, 0, {}, {width, height, 1}, 0, 0,
                                        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1});
         commands->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                           VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
         Vulkan::Fence fence;
-        device.submit(commands, &fence);
+        device->submit(commands, &fence);
         fence->wait();
 
         out.pixels.resize(static_cast<size_t>(bytes));
-        const auto *pixels = static_cast<const uint8_t *>(device.map_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT));
+        const auto *pixels = static_cast<const uint8_t *>(device->map_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT));
         if (!pixels)
             return false;
         std::memcpy(out.pixels.data(), pixels, out.pixels.size());
-        device.unmap_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
+        device->unmap_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
         const VkFormat format = image.image->get_format();
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         for (size_t i = 0; i < out.pixels.size(); i += 4u)
@@ -393,11 +430,6 @@ struct GSVulkanBackend::Impl
                 std::swap(out.pixels[i], out.pixels[i + 2u]);
             out.pixels[i + 3u] = 0xFFu;
         }
-        out.width = width;
-        out.height = height;
-        out.displayPage = out.sourcePage = static_cast<uint32_t>(((request.pmode & 1u) ?
-                                  request.dispfb1 : request.dispfb2) & 0x1FFu);
-        out.usedBlitSource = false;
         return true;
     }
 
@@ -453,6 +485,20 @@ struct GSVulkanBackend::Impl
 
     void publish(Frame &&frame)
     {
+#if defined(PS2X_HAVE_SDL_HOST)
+        if (presenter)
+        {
+            const auto now = hostclock::Clock::now();
+            // Fast forward simulates every vblank without submitting every frame to the display.
+            if (frame.image && (hostclock::speedPercent() == 100u ||
+                                now - lastPresent >= std::chrono::milliseconds(15)))
+            {
+                lastPresent = now;
+                presenter->present(*frame.image);
+            }
+            return;
+        }
+#endif
         std::lock_guard lock(frameMutex);
         latest = std::move(frame);
     }
@@ -512,7 +558,7 @@ struct GSVulkanBackend::Impl
         const double shading = gs.get_accumulated_timestamps(TimestampType::Shading) * 1000.0;
         const double binning = gs.get_accumulated_timestamps(TimestampType::Binning) * 1000.0;
         uint64_t total = 0, idle = 0;
-        device.get_device_local_usage(total, idle);
+        device->get_device_local_usage(total, idle);
         const FlushStats stats = gs.consume_flush_stats();
         std::fprintf(stderr, "[vulkan-gs] shading=%.3f ms/frame binning=%.3f ms/frame passes=%u "
                              "device=%llu MiB idle=%llu MiB image pool=%llu MiB\n",
@@ -534,12 +580,12 @@ struct GSVulkanBackend::Impl
 GSVulkanBackend::GSVulkanBackend(std::unique_ptr<Impl> impl) : m_impl(std::move(impl)) {}
 GSVulkanBackend::~GSVulkanBackend() = default;
 
-std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t> vram)
+std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t> vram, SDL_Window *window)
 {
     try
     {
         auto impl = std::make_unique<Impl>();
-        if (impl->initialize(vram))
+        if (impl->initialize(vram, window))
             return std::unique_ptr<GSVulkanBackend>(new GSVulkanBackend(std::move(impl)));
     }
     catch (const std::exception &error)
@@ -547,6 +593,17 @@ std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t
         std::fprintf(stderr, "[vulkan-gs] initialization failed: %s\n", error.what());
     }
     return nullptr;
+}
+
+void GSVulkanBackend::setWindowExtent(uint32_t width, uint32_t height)
+{
+#if defined(PS2X_HAVE_SDL_HOST)
+    if (m_impl->presenter)
+        m_impl->presenter->setExtent(width, height);
+#else
+    (void)width;
+    (void)height;
+#endif
 }
 
 void GSVulkanBackend::submitGif(std::span<const uint8_t> bytes)
@@ -582,7 +639,7 @@ void GSVulkanBackend::queueVBlank(const GSPresentationRequest &request)
 
 void GSVulkanBackend::finish()
 {
-    m_impl->call([&] { m_impl->gs.flush(); m_impl->device.wait_idle(); });
+    m_impl->call([&] { m_impl->gs.flush(); m_impl->device->wait_idle(); });
 }
 
 void GSVulkanBackend::setScale(int scale)
@@ -593,7 +650,7 @@ void GSVulkanBackend::setScale(int scale)
         if (impl->scale == scale)
             return;
         impl->gs.flush();
-        impl->device.wait_idle();
+        impl->device->wait_idle();
         impl->gs.set_super_sampling_rate(samplingFor(scale), true, scale >= 2);
         impl->scale = scale;
         impl->blit.capturedPage = kNoPage;
@@ -717,7 +774,8 @@ bool GSVulkanBackend::copyFrame(std::vector<uint8_t> &out, uint32_t &width, uint
 struct GSVulkanBackend::Impl {};
 GSVulkanBackend::GSVulkanBackend(std::unique_ptr<Impl> impl) : m_impl(std::move(impl)) {}
 GSVulkanBackend::~GSVulkanBackend() = default;
-std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t>) { return nullptr; }
+std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t>, SDL_Window *) { return nullptr; }
+void GSVulkanBackend::setWindowExtent(uint32_t, uint32_t) {}
 void GSVulkanBackend::submitGif(std::span<const uint8_t>) {}
 void GSVulkanBackend::writeRegister(uint8_t, uint64_t) {}
 void GSVulkanBackend::queueVBlank(const GSPresentationRequest &) {}

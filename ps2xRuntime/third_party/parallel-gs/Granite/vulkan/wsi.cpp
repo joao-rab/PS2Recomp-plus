@@ -1566,11 +1566,13 @@ bool WSI::begin_frame()
 		}
 
 		auto acquire_ts = device->write_calibrated_timestamp();
-		result = table->vkAcquireNextImageKHR(context->get_device(), swapchain, UINT64_MAX, acquire->get_semaphore(),
+		result = table->vkAcquireNextImageKHR(context->get_device(), swapchain, acquire_timeout, acquire->get_semaphore(),
 		                                      fence ? fence->get_fence() : VK_NULL_HANDLE, &swapchain_index);
 		device->register_time_interval("WSI", std::move(acquire_ts), device->write_calibrated_timestamp(), "acquire");
 
-		if (fence)
+		if (result == VK_TIMEOUT || result == VK_NOT_READY)
+			return false;
+		if (fence && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR))
 			fence->wait();
 
 #if defined(ANDROID)
@@ -2113,6 +2115,8 @@ bool WSI::blocking_init_swapchain(unsigned width, unsigned height)
 		}
 		else if (err == SwapchainError::NoSurface)
 		{
+			if (!platform->wait_for_drawable())
+				return false;
 			LOGW("WSI cannot make forward progress due to minimization, blocking ...\n");
 			device->set_enable_async_thread_frame_context(true);
 			platform->block_until_wsi_forward_progress(*this);

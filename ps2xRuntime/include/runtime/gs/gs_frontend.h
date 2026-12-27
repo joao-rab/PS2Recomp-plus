@@ -11,6 +11,7 @@
 #include "runtime/gs/gs_backend.h"
 
 class GSVulkanBackend;
+struct SDL_Window;
 
 struct GSDebugSnapshot
 {
@@ -109,7 +110,8 @@ public:
     void setRasterBackend(std::unique_ptr<GSRasterBackend> backend);
 
     // Select Vulkan before starting the EE. The CPU rasterizer remains available if initialization fails.
-    bool startVulkanRenderer();
+    bool startVulkanRenderer(SDL_Window *window = nullptr);
+    void setVulkanWindowExtent(uint32_t width, uint32_t height);
     void stopVulkanRenderer();
     [[nodiscard]] bool usesVulkanRenderer() const;
     void queueVBlank();

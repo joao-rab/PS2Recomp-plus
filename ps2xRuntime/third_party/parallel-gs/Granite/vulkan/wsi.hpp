@@ -87,6 +87,7 @@ public:
 	virtual bool alive(WSI &wsi) = 0;
 	virtual void poll_input() = 0;
 	virtual void poll_input_async(Granite::InputTrackerHandler *handler) = 0;
+	virtual bool wait_for_drawable() const { return true; }
 	virtual bool has_external_swapchain()
 	{
 		return false;
@@ -198,6 +199,7 @@ class WSI
 public:
 	WSI();
 	void set_platform(WSIPlatform *platform);
+	void set_acquire_timeout(uint64_t nanoseconds) { acquire_timeout = nanoseconds; }
 	void set_present_mode(PresentMode mode);
 	void set_backbuffer_format(BackbufferFormat format);
 	// This is mostly for debug/development, ignores exposed formats and forces it.
@@ -426,6 +428,7 @@ private:
 	SwapchainError init_swapchain(unsigned width, unsigned height);
 	bool blocking_init_swapchain(unsigned width, unsigned height);
 
+	uint64_t acquire_timeout = UINT64_MAX;
 	uint32_t swapchain_index = 0;
 	bool has_acquired_swapchain_index = false;
 

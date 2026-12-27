@@ -7,10 +7,13 @@
 #include <span>
 #include <vector>
 
+struct SDL_Window;
+
 class GSVulkanBackend
 {
 public:
-    static std::unique_ptr<GSVulkanBackend> create(std::span<const uint8_t> vram);
+    static std::unique_ptr<GSVulkanBackend> create(std::span<const uint8_t> vram, SDL_Window *window);
+    void setWindowExtent(uint32_t width, uint32_t height);
     ~GSVulkanBackend();
 
     void submitGif(std::span<const uint8_t> bytes);

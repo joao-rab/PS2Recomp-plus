@@ -863,7 +863,14 @@ bool PS2Runtime::initialize(const char *title)
         const char *host = std::getenv("PS2X_HOST");
         if (host && std::strcmp(host, "sdl") == 0)
         {
-            m_sdlHost = SdlHost::create(title, HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, false);
+            const char *renderer = std::getenv("PS2X_GS");
+#if defined(PS2X_HAVE_VULKAN_GS)
+            const bool native = renderer && std::strcmp(renderer, "vulkan") == 0;
+#else
+            (void)renderer;
+            constexpr bool native = false;
+#endif
+            m_sdlHost = SdlHost::create(title, HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, native);
             if (!m_sdlHost)
                 std::cerr << "[sdl] Desktop host unavailable, using raylib" << std::endl;
         }
@@ -2637,7 +2644,15 @@ void PS2Runtime::run()
 
     const char *renderer = std::getenv("PS2X_GS");
     const bool wantsVulkan = renderer && std::strcmp(renderer, "vulkan") == 0;
-    const bool usingVulkan = wantsVulkan && m_gs.startVulkanRenderer();
+    SDL_Window *nativeWindow = m_sdlHost ? m_sdlHost->vulkanWindow() : nullptr;
+    const bool nativeVulkan = nativeWindow && m_gs.startVulkanRenderer(nativeWindow);
+    if (nativeWindow && !nativeVulkan)
+    {
+        std::cerr << "[sdl-vulkan] Native presentation unavailable, using the SDL texture presenter" << std::endl;
+        if (!m_sdlHost->usePixelPresentation())
+            throw std::runtime_error("Cannot create the SDL texture presenter");
+    }
+    const bool usingVulkan = nativeVulkan || (wantsVulkan && m_gs.startVulkanRenderer());
     if (wantsVulkan && !usingVulkan)
         std::cerr << "[vulkan-gs] backend unavailable, using the CPU rasterizer" << std::endl;
 
@@ -2684,6 +2699,14 @@ void PS2Runtime::run()
         {
             if (!m_sdlHost->pump())
                 break;
+            if (nativeVulkan)
+            {
+                uint32_t width = 0, height = 0;
+                m_sdlHost->drawableSize(width, height);
+                m_gs.setVulkanWindowExtent(width, height);
+                hostclock::sleepFor(std::chrono::milliseconds(1));
+                continue;
+            }
             const auto currentTick = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
             bool haveFrame = false;
             uint32_t width = 0, height = 0;
@@ -2765,6 +2788,8 @@ void PS2Runtime::run()
         }
     }
 
+    if (nativeVulkan)
+        m_gs.setVulkanWindowExtent(0, 0);
     requestStop();
     if (gameThread.joinable())
     {

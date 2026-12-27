@@ -120,7 +120,7 @@ GS::GS()
 
 GS::~GS() = default;
 
-bool GS::startVulkanRenderer()
+bool GS::startVulkanRenderer(SDL_Window *window)
 {
     std::scoped_lock lock(m_stateMutex, m_backendLifetimeMutex);
     if (m_vulkan)
@@ -129,8 +129,15 @@ bool GS::startVulkanRenderer()
         return false;
     m_backend->Flush();
     m_backend->Sync(GSSyncReason::DebugReadback);
-    m_vulkan = GSVulkanBackend::create({m_localMemoryStorage, m_localMemorySize});
+    m_vulkan = GSVulkanBackend::create({m_localMemoryStorage, m_localMemorySize}, window);
     return m_vulkan != nullptr;
+}
+
+void GS::setVulkanWindowExtent(uint32_t width, uint32_t height)
+{
+    std::lock_guard lock(m_backendLifetimeMutex);
+    if (m_vulkan)
+        m_vulkan->setWindowExtent(width, height);
 }
 
 void GS::stopVulkanRenderer()
