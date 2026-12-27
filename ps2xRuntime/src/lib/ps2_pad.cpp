@@ -1,5 +1,6 @@
 #include "runtime/ps2_pad.h"
 #include "ps2_host_backend.h"
+#include "host/sdl_host.h"
 #include <cstring>
 
 namespace
@@ -25,8 +26,10 @@ namespace
     constexpr uint16_t PAD_L2 = 0x0100u;
 }
 
-bool PSPadBackend::readState(int /*port*/, int /*slot*/, uint8_t *data, size_t size)
+bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
 {
+    if (m_sdlHost)
+        return m_sdlHost->readPad(port, data, size);
     if (!data || size < 32)
         return false;
 

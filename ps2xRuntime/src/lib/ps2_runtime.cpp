@@ -10,6 +10,8 @@
 #include "runtime/ee_scheduler.h"
 #include "ThreadNaming.h"
 #include "Kernel/Stubs/Audio.h"
+#include "host/sdl_host.h"
+#include "host_clock.h"
 #include "Kernel/Stubs/CD.h"
 #include "Kernel/Stubs/GS.h"
 #include "Kernel/Stubs/MPEG.h"
@@ -858,13 +860,27 @@ bool PS2Runtime::initialize(const char *title)
 #if defined(PLATFORM_VITA)
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
 #else
-        SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-        InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+        const char *host = std::getenv("PS2X_HOST");
+        if (host && std::strcmp(host, "sdl") == 0)
+        {
+            m_sdlHost = SdlHost::create(title, HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, false);
+            if (!m_sdlHost)
+                std::cerr << "[sdl] Desktop host unavailable, using raylib" << std::endl;
+        }
+        m_padBackend.setSdlHost(m_sdlHost.get());
+        if (!m_sdlHost)
+        {
+            SetConfigFlags(FLAG_WINDOW_RESIZABLE);
+            InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+        }
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
 #endif
-        SetTargetFPS(60);
-        if (m_debugUiInitCallback)
+        if (!m_sdlHost && !IsWindowReady())
+            return false;
+        if (!m_sdlHost)
+            SetTargetFPS(60);
+        if (!m_sdlHost && m_debugUiInitCallback)
         {
             m_debugUiInitCallback(*this, m_debugUiUserData);
             m_debugUiInitialized = true;
@@ -2609,10 +2625,13 @@ void PS2Runtime::run()
 
     RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
 
-    // A blank image to use as a framebuffer
-    Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
-    Texture2D frameTex = LoadTextureFromImage(blank);
-    UnloadImage(blank);
+    Texture2D frameTex{};
+    if (!m_sdlHost)
+    {
+        Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
+        frameTex = LoadTextureFromImage(blank);
+        UnloadImage(blank);
+    }
 
     std::atomic<bool> gameThreadFinished{false};
 
@@ -2657,8 +2676,29 @@ void PS2Runtime::run()
         gameThreadFinished.store(true, std::memory_order_release); });
 
     uint64_t tick = 0;
+    uint64_t lastHostTick = UINT64_MAX;
+    std::vector<uint8_t> hostPixels;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
+        if (m_sdlHost)
+        {
+            if (!m_sdlHost->pump())
+                break;
+            const auto currentTick = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
+            bool haveFrame = false;
+            uint32_t width = 0, height = 0;
+            if (lastHostTick != currentTick)
+            {
+                m_gs.latchHostPresentationFrame();
+                haveFrame = m_gs.copyLatchedHostPresentationFrame(hostPixels, width, height);
+                if (haveFrame)
+                    lastHostTick = currentTick;
+            }
+            m_sdlHost->present(haveFrame ? hostPixels.data() : nullptr, width, height);
+            hostclock::sleepFor(std::chrono::milliseconds(1));
+            continue;
+        }
+
         PS2_IF_AGRESSIVE_LOGS({
             tick++;
             if ((tick % 120) == 0)
@@ -2737,8 +2777,16 @@ void PS2Runtime::run()
         m_debugUiInitialized = false;
     }
     m_gs.stopVulkanRenderer();
-    UnloadTexture(frameTex);
-    CloseWindow();
+    if (m_sdlHost)
+    {
+        m_padBackend.setSdlHost(nullptr);
+        m_sdlHost.reset();
+    }
+    else
+    {
+        UnloadTexture(frameTex);
+        CloseWindow();
+    }
 
     RUNTIME_LOG("[run] exiting loop");
 }

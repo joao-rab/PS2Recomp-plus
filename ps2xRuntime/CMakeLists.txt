@@ -16,6 +16,7 @@ option(PS2X_ENABLE_IOP_RPC_TRACE "Log unhandled IOP/SIF RPC trace suggestions" O
 option(PS2X_STRICT_RETURN_DIAGNOSTICS "Route generated JR $ra returns through runtime branch diagnostics" OFF)
 option(PS2X_SHOW_WINDOWS_CONSOLE "Show a console window for ps2EntryRunner on Windows release builds" ON)
 option(PS2X_ENABLE_DEBUG_UI "Build the desktop runtime debug UI" ON)
+option(PS2X_ENABLE_SDL_HOST "Enable the optional SDL3 desktop host when SDL3 is installed" ON)
 option(PS2X_ENABLE_VULKAN_GS "Build the optional paraLLEl-GS backend on desktop" ON)
 option(PS2X_ENABLE_VU_JIT "Build the experimental x86-64 AVX2 VU recompiler where supported" ON)
 
@@ -388,6 +389,7 @@ add_library(ps2_runtime STATIC
     src/lib/gs/gs_cpu_backend.cpp
     src/lib/gs/gs_vulkan.cpp
     src/lib/host_clock.cpp
+    src/lib/host/sdl_host.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
     src/lib/ps2_ipu.cpp
@@ -402,6 +404,15 @@ add_library(ps2_runtime STATIC
     src/lib/vu/ps2_vu1_jit.cpp
     src/lib/games_database.cpp
 )
+
+if(PS2X_ENABLE_SDL_HOST AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
+   (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    find_package(SDL3 3.2 QUIET CONFIG)
+    if(TARGET SDL3::SDL3)
+        target_link_libraries(ps2_runtime PRIVATE SDL3::SDL3)
+        target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_SDL_HOST=1)
+    endif()
+endif()
 
 if(PS2X_ENABLE_VULKAN_GS AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
    (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))

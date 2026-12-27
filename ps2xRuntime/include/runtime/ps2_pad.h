@@ -18,6 +18,8 @@ namespace ps2_pad
     using Payload = std::span<uint8_t, kPayloadSize>;
 }
 
+class SdlHost;
+
 class PSPadBackend
 {
 public:
@@ -25,6 +27,10 @@ public:
     ~PSPadBackend() = default;
 
     bool readState(int port, int slot, uint8_t *data, size_t size);
+    void setSdlHost(SdlHost *host) { m_sdlHost = host; }
+
+private:
+    SdlHost *m_sdlHost = nullptr;
 };
 
 #endif

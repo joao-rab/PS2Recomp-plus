@@ -538,6 +538,7 @@ private:
     std::unique_ptr<ps2x::iop::IopSubsystem> m_iopSubsystem;
     PS2AudioBackend m_audioBackend;
     PSPadBackend m_padBackend;
+    std::unique_ptr<SdlHost> m_sdlHost;
     PS2RomDevice m_romDevice;
     std::optional<ps2x::iop::GameIdentity> m_gameIdentity;
     std::string m_gameStorageKey;
