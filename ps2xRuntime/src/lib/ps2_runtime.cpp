@@ -862,8 +862,10 @@ bool PS2Runtime::initialize(const char *title)
 
 bool PS2Runtime::loadELF(const std::string &elfPath)
 {
+    m_gameConfigurationLocked = true;
     m_gameIdentity.reset();
     m_gameStorageKey.clear();
+    m_overlayResolver = {};
     configureIoPathsFromElf(elfPath);
 
     std::ifstream file(elfPath, std::ios::binary);
@@ -1103,7 +1105,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
 
     m_gameStorageKey = makeGameStorageKey(identity);
     m_gameIdentity = std::move(identity);
-    m_guestMemoryLayoutLocked = false;
+    m_gameConfigurationLocked = false;
     ps2_game_overrides::applyMatching(*this,
                                      m_gameIdentity->elfName,
                                      m_gameIdentity->entryPoint,
@@ -1210,10 +1212,33 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
     return replaceFunction(address, func);
 }
 
+bool PS2Runtime::setOverlayResolver(OverlayResolver resolver)
+{
+    if (m_gameConfigurationLocked)
+        return false;
+    m_overlayResolver = std::move(resolver);
+    return true;
+}
+
+PS2Runtime::RecompiledFunction PS2Runtime::resolveRecompiledFunction(uint32_t address) const
+{
+    if ((address & 3u) != 0u)
+        return nullptr;
+
+    if (m_overlayResolver)
+    {
+        const auto resolved = m_overlayResolver(m_memory.rdramView(), address);
+        if (resolved.has_value())
+            return *resolved;
+    }
+
+    uint32_t slot = 0u;
+    return generatedFunctionTableSlot(address, slot) ? g_ps2RecompiledFunctionTable[slot] : nullptr;
+}
+
 bool PS2Runtime::hasFunction(uint32_t address) const
 {
-    uint32_t slot = 0u;
-    return generatedFunctionTableSlot(address, slot) && g_ps2RecompiledFunctionTable[slot] != nullptr;
+    return resolveRecompiledFunction(address) != nullptr;
 }
 
 const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
@@ -1239,15 +1264,8 @@ PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
 {
     pushDispatchPc(address);
 
-    uint32_t slot = 0u;
-    if (generatedFunctionTableSlot(address, slot))
-    {
-        RecompiledFunction fn = g_ps2RecompiledFunctionTable[slot];
-        if (fn != nullptr)
-        {
-            return fn;
-        }
-    }
+    if (RecompiledFunction fn = resolveRecompiledFunction(address))
+        return fn;
 
     std::cerr << "Error: No exact recompiled function for guest PC 0x" << std::hex << address
               << " tableBase=0x" << g_ps2RecompiledFunctionTableBase
@@ -1478,7 +1496,8 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    if (!hasFunction(targetPc))
+    const RecompiledFunction targetFn = resolveRecompiledFunction(targetPc);
+    if (!targetFn)
     {
         reportMissingFunction(rdram, ctx, targetPc, sourcePc, kind, debugName);
 
@@ -1500,7 +1519,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
         return false;
     }
 
-    RecompiledFunction targetFn = lookupFunction(targetPc);
+    pushDispatchPc(targetPc);
     const uint32_t entryPc = ctx->pc;
     const uint32_t entryStackPointer = getRegU32(ctx, 29);
     targetFn(rdram, ctx, this);
@@ -1932,7 +1951,7 @@ bool PS2Runtime::configureGuestMemoryLayout(const GuestMemoryLayout &layout)
     constexpr uint32_t kCallbackStackSize = 0x4000u;
     const uint32_t alignmentMask = kGuestHeapDefaultAlignment - 1u;
 
-    if (m_guestMemoryLayoutLocked ||
+    if (m_gameConfigurationLocked ||
         ((layout.heapCeiling | layout.kernelPoolBase | layout.callbackStackFloor | layout.callbackStackTop) & alignmentMask) != 0u ||
         layout.heapCeiling > PS2_RAM_SIZE ||
         layout.kernelPoolBase < kKernelMirrorEnd ||
@@ -2524,7 +2543,7 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
 void PS2Runtime::run()
 {
     m_stopRequested.store(false, std::memory_order_relaxed);
-    m_guestMemoryLayoutLocked = true;
+    m_gameConfigurationLocked = true;
     ps2_syscalls::resetGuestKernelPools();
     ps2_stubs::resetSifState();
     ps2_stubs::resetCdReadCallback();

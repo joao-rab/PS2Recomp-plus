@@ -10,6 +10,7 @@
 #include <atomic>
 #include <iostream>
 #include <mutex>
+#include <span>
 
 #include "gs/ps2_gif_arbiter.h"
 #include "ps2_ipu.h"
@@ -285,6 +286,7 @@ public:
 
     // Memory access methods
     uint8_t *getRDRAM() { return m_rdram; }
+    [[nodiscard]] std::span<const uint8_t> rdramView() const noexcept { return {m_rdram, m_rdramSize}; }
     uint8_t *getScratchpad() { return m_scratchpad; }
     Ps2Ipu &ipu() { return m_ipu; }
     uint8_t *getIOPRAM() { return iop_ram; }
@@ -374,6 +376,7 @@ public:
     bool hasSeenGifCopy() const { return m_seenGifCopy; }
     // Main RAM (32MB)
     uint8_t *m_rdram;
+    size_t m_rdramSize = 0u;
 
     // Scratchpad memory (16KB)
     uint8_t *m_scratchpad;

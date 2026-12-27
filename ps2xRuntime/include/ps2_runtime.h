@@ -23,6 +23,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <optional>
+#include <span>
 #include <utility>
 
 #include "ps2_log.h"
@@ -311,6 +312,11 @@ public:
                              void *userData);
 
     using RecompiledFunction = void (*)(uint8_t *, R5900Context *, PS2Runtime *);
+    // Return nullopt for the dense table, a function for the loaded overlay, or nullptr
+    // for an address owned by an overlay that is absent or has no entry point there.
+    using OverlayResolver = std::function<std::optional<RecompiledFunction>(std::span<const uint8_t> rdram, uint32_t address)>;
+    // Configure from a matching game override after loading the ELF and before execution.
+    [[nodiscard]] bool setOverlayResolver(OverlayResolver resolver);
 
     enum class GuestBranchKind
     {
@@ -505,6 +511,7 @@ private:
     void freeGuestBlockLocked(uint32_t guestAddr);
     void coalesceGuestHeapLocked();
     void HandleIntegerOverflow(R5900Context *ctx);
+    [[nodiscard]] RecompiledFunction resolveRecompiledFunction(uint32_t address) const;
 
     [[nodiscard]] ps2x::iop::RpcAbi selectIopRpcAbi(const ps2x::iop::RpcAbiRequest &request) const;
     [[nodiscard]] bool canBindIopRpc(uint32_t sid) const noexcept;
@@ -528,6 +535,7 @@ private:
     PS2RomDevice m_romDevice;
     std::optional<ps2x::iop::GameIdentity> m_gameIdentity;
     std::string m_gameStorageKey;
+    OverlayResolver m_overlayResolver;
     PS2Vfs m_vfs;
     VU1Interpreter m_vu0{VU1Interpreter::Unit::VU0};
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};
@@ -538,7 +546,7 @@ private:
     std::unordered_map<uint32_t, uint32_t> m_eeSyscallOverrides;
     std::unordered_set<uint32_t> m_eeSyscallMirrorAddresses;
     GuestMemoryLayout m_guestMemoryLayout{};
-    bool m_guestMemoryLayoutLocked = true;
+    bool m_gameConfigurationLocked = true;
     uint32_t m_loadedHeapBase = 0u;
     std::vector<std::pair<uint32_t, uint32_t>> m_loadedRdramRanges;
     mutable std::mutex m_guestHeapMutex;
