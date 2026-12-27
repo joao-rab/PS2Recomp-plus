@@ -4324,6 +4324,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
     if (!valid1 && !valid2)
         return result;
 
+    const bool allowSourceSubstitution = request.scanoutPolicy != GSScanoutPolicy::DisplayBuffer;
     auto copySource = [&](const GSFrameReg &displayFrame,
                           const GSDisplayReadOrigin &origin,
                           uint32_t width,
@@ -4337,7 +4338,8 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
         selected = displayFrame;
         pixels.clear();
         usedPreferred = false;
-        if (allowPreferred && request.hasPreferredSource && request.preferredDestFbp == displayFrame.fbp &&
+        if (allowSourceSubstitution && allowPreferred && request.hasPreferredSource &&
+            request.preferredDestFbp == displayFrame.fbp &&
             (request.preferredSource.fbw != 0u || request.preferredSource.fbp != displayFrame.fbp) &&
             CopyFrameToHostRgba(request.preferredSource, width, height, pixels, preserveAlpha, true, false, 0u, 0u))
         {
@@ -4347,7 +4349,8 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
         if (pixels.empty() && !CopyFrameToHostRgba(displayFrame, width, height, pixels, preserveAlpha, true, true, origin.x, origin.y))
             return false;
 
-        if (!usedPreferred && displayFrame.fbp == 0u && countNonBlackPixels(pixels, width, height) == 0u)
+        if (allowSourceSubstitution && !usedPreferred && displayFrame.fbp == 0u &&
+            countNonBlackPixels(pixels, width, height) == 0u)
         {
             for (const GSFrameReg &candidate : request.contextFrames)
             {

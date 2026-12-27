@@ -867,6 +867,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
     m_gameStorageKey.clear();
     m_overlayResolver = {};
     m_padInputFilter = {};
+    m_gs.setScanoutPolicy(GSScanoutPolicy::BackendDefault);
     configureIoPathsFromElf(elfPath);
 
     std::ifstream file(elfPath, std::ios::binary);
@@ -1226,6 +1227,14 @@ bool PS2Runtime::setPadInputFilter(PadInputFilter filter)
     if (m_gameConfigurationLocked)
         return false;
     m_padInputFilter = std::move(filter);
+    return true;
+}
+
+bool PS2Runtime::setGameScanoutPolicy(GSScanoutPolicy policy)
+{
+    if (m_gameConfigurationLocked)
+        return false;
+    m_gs.setScanoutPolicy(policy);
     return true;
 }
 

@@ -473,6 +473,24 @@ void GS::recordPresentDebugEventUnlocked(uint32_t displayFbp, uint32_t sourceFbp
     recordDebugEventUnlocked(entry);
 }
 
+void GS::setScanoutPolicy(GSScanoutPolicy policy)
+{
+    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_scanoutPolicy == policy)
+        return;
+
+    m_scanoutPolicy = policy;
+    m_preferredDisplaySourceFrame = {};
+    m_preferredDisplayDestFbp = 0u;
+    m_hasPreferredDisplaySource = false;
+}
+
+GSScanoutPolicy GS::scanoutPolicy() const
+{
+    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    return m_scanoutPolicy;
+}
+
 bool GS::getPreferredDisplaySource(GSFrameReg &outSource, uint32_t &outDestFbp) const
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
@@ -506,6 +524,7 @@ void GS::refreshDisplaySnapshot()
 GSPresentationRequest GS::buildPresentationRequestUnlocked() const
 {
     GSPresentationRequest request{};
+    request.scanoutPolicy = m_scanoutPolicy;
     if (!m_privRegs)
         return request;
     request.pmode = m_privRegs->pmode;
@@ -1704,6 +1723,9 @@ GSPrimitiveBatch GS::buildDrawBatch(int vertexCount) const
 
 void GS::updatePreferredDisplaySourceForDraw(const GSPrimitiveBatch &batch)
 {
+    if (m_scanoutPolicy == GSScanoutPolicy::DisplayBuffer)
+        return;
+
     const GSDrawState &state = batch.state;
     const GSContext &ctx = state.context;
     if (m_hasPreferredDisplaySource && ctx.frame.fbp == m_preferredDisplayDestFbp)

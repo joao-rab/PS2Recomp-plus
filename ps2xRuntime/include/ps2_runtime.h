@@ -321,6 +321,7 @@ public:
     using PadInputFilter = std::function<void(std::span<const uint8_t> rdram, ps2_pad::ReadApi api, int port, int slot,
                                               ps2_pad::Payload payload)>;
     [[nodiscard]] bool setPadInputFilter(PadInputFilter filter);
+    [[nodiscard]] bool setGameScanoutPolicy(GSScanoutPolicy policy);
     void filterPadInput(ps2_pad::ReadApi api, int port, int slot, ps2_pad::Payload payload);
 
     enum class GuestBranchKind

@@ -274,6 +274,13 @@ struct GSTransferSnapshot
     size_t localToHostPendingBytes = 0;
 };
 
+enum class GSScanoutPolicy : uint8_t
+{
+    BackendDefault,
+    DisplayBuffer,
+    PreferDisplayBlitSource,
+};
+
 struct GSPresentationRequest
 {
     uint64_t pmode = 0;
@@ -288,6 +295,7 @@ struct GSPresentationRequest
     GSFrameReg preferredSource{};
     uint32_t preferredDestFbp = 0;
     bool hasPreferredSource = false;
+    GSScanoutPolicy scanoutPolicy = GSScanoutPolicy::BackendDefault;
 };
 
 struct PresentationFrame
