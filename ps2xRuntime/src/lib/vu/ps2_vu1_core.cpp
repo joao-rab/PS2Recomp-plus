@@ -1662,6 +1662,10 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         if (m_cycle >= budgetEnd)
             break;
 
+        // A taken branch in a branch delay slot runs one pair at the first target before going to its own.
+        const bool inDelaySlot = m_state.branchPending && m_state.branchDelay == 0u;
+        const uint32_t firstTarget = m_state.branchTarget;
+
         uint8_t writtenVi = 0u;
         int32_t oldVi = 0;
         for (uint32_t reg = 1; reg < 16u; ++reg)
@@ -1796,6 +1800,8 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
             else
             {
                 --m_state.branchDelay;
+                if (inDelaySlot)
+                    m_state.pc = firstTarget & microAddressMask();
             }
         }
 
