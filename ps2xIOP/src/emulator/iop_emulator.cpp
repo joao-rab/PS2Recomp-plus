@@ -140,6 +140,7 @@ namespace ps2x::iop::detail
             spu2Output.clear();
             totalInstructions = 0;
             eeCycleCarry = 0;
+            eeDueCycle = 0;
             activeCpu = nullptr;
             lastError.clear();
             servicingDmaInterrupts = false;
@@ -883,6 +884,7 @@ namespace ps2x::iop::detail
         std::vector<int16_t> spu2Output;
         uint64_t totalInstructions = 0;
         uint64_t eeCycleCarry = 0;
+        uint64_t eeDueCycle = 0;
         CpuState *activeCpu = nullptr;
         std::string lastError;
         bool servicingDmaInterrupts = false;
@@ -933,11 +935,22 @@ namespace ps2x::iop::detail
 
     void IopEmulator::runEeCycles(uint64_t eeCycles) noexcept
     {
-        const uint64_t total = m_impl->eeCycleCarry + eeCycles;
-        const uint64_t iopCycles = total / 8u;
-        m_impl->eeCycleCarry = total % 8u;
-        if (iopCycles)
-            m_impl->runCycles(iopCycles);
+        const uint64_t carry = m_impl->eeCycleCarry + eeCycles % 8u;
+        const uint64_t iopCycles = eeCycles / 8u + carry / 8u;
+        m_impl->eeCycleCarry = carry % 8u;
+        if (iopCycles == 0u)
+            return;
+
+        // RPC and module loading can advance the IOP before the EE supplies those cycles.
+        // Credit short advances to the EE clock, but resynchronize after long startup work.
+        constexpr uint64_t kMaxAhead = kIopClockHz / 8u;
+        uint64_t &due = m_impl->eeDueCycle;
+        const uint64_t current = m_impl->totalCycles;
+        if (current > due && current - due > kMaxAhead)
+            due = current;
+        due += iopCycles;
+        if (due > current)
+            m_impl->runCycles(due - current);
     }
 
     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
