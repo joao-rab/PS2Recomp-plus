@@ -22,6 +22,7 @@
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "ps2_log.h"
 #include "runtime/ps2_address.h"
@@ -376,6 +377,25 @@ public:
     void handleTLBWR(uint8_t *rdram, R5900Context *ctx);
     void handleTLBP(uint8_t *rdram, R5900Context *ctx);
     void clearLLBit(R5900Context *ctx);
+    struct GuestMemoryLayout
+    {
+        static constexpr uint32_t kRpcPacketOffset = 0u;
+        static constexpr uint32_t kRpcServerOffset = 0x10000u;
+        static constexpr uint32_t kTlsOffset = 0x20000u;
+        static constexpr uint32_t kBootModeOffset = 0x30000u;
+        static constexpr uint32_t kKernelPoolSize = 0x31000u;
+
+        uint32_t heapCeiling = 0x01F00000u;
+        uint32_t kernelPoolBase = 0x01F00000u;
+        uint32_t callbackStackFloor = kernelPoolBase + kKernelPoolSize;
+        uint32_t callbackStackTop = PS2_RAM_SIZE;
+
+        bool operator==(const GuestMemoryLayout &) const = default;
+    };
+
+    // A game override can place the reserved areas after ELF loading and before execution.
+    [[nodiscard]] bool configureGuestMemoryLayout(const GuestMemoryLayout &layout);
+    [[nodiscard]] const GuestMemoryLayout &guestMemoryLayout() const noexcept { return m_guestMemoryLayout; }
     void configureGuestHeap(uint32_t guestBase, uint32_t guestLimit = PS2_RAM_SIZE);
     uint32_t guestMalloc(uint32_t size, uint32_t alignment = 16u);
     uint32_t guestCalloc(uint32_t count, uint32_t size, uint32_t alignment = 16u);
@@ -509,6 +529,10 @@ private:
     std::unordered_map<int, std::vector<EeExitHandlerRegistration>> m_eeExitHandlers;
     std::unordered_map<uint32_t, uint32_t> m_eeSyscallOverrides;
     std::unordered_set<uint32_t> m_eeSyscallMirrorAddresses;
+    GuestMemoryLayout m_guestMemoryLayout{};
+    bool m_guestMemoryLayoutLocked = true;
+    uint32_t m_loadedHeapBase = 0u;
+    std::vector<std::pair<uint32_t, uint32_t>> m_loadedRdramRanges;
     mutable std::mutex m_guestHeapMutex;
     mutable std::mutex m_asyncCallbackStackMutex;
     std::vector<GuestHeapBlock> m_guestHeapBlocks;
@@ -517,7 +541,7 @@ private:
     uint32_t m_guestHeapLimit = PS2_RAM_SIZE;
     uint32_t m_guestHeapSuggestedBase = 0x00100000u;
     bool m_guestHeapConfigured = false;
-    uint32_t m_asyncCallbackStackFloor = 0x01F00000u;
+    uint32_t m_asyncCallbackStackFloor = m_guestMemoryLayout.callbackStackFloor;
     uint32_t m_asyncCallbackStackTop = PS2_RAM_SIZE;
 
     std::atomic<uint32_t> m_missingFunctionPolicy{static_cast<uint32_t>(MissingFunctionPolicy::ContinueToTarget)};

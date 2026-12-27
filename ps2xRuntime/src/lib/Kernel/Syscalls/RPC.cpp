@@ -301,7 +301,8 @@ namespace ps2_syscalls
             // With an emulated IOP, only publish it after the IRX has actually
             // registered the SID; cd->server == nullptr is the SDK's retry
             // signal while the IOP server thread is still starting.
-            serverPtr = rpcAllocServerAddr(rdram);
+            serverPtr = rpcAllocServerAddr(rdram, runtime ? runtime->guestMemoryLayout().kernelPoolBase
+                                                          : PS2Runtime::GuestMemoryLayout{}.kernelPoolBase);
             if (serverPtr)
             {
                 t_SifRpcServerData *dummy = reinterpret_cast<t_SifRpcServerData *>(getMemPtr(rdram, serverPtr));

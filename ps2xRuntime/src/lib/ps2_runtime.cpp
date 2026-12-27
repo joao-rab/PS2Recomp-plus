@@ -12,6 +12,7 @@
 #include "Kernel/Stubs/CD.h"
 #include "Kernel/Stubs/GS.h"
 #include "Kernel/Stubs/MPEG.h"
+#include "Kernel/Syscalls/System.h"
 #include "ps2_host_backend.h"
 #include "ps2_iop_host.h"
 #include "ps2_audio_stream.h"
@@ -95,7 +96,6 @@ namespace
     constexpr uint32_t kGuestHeapDefaultBase = 0x00100000u;
     constexpr uint32_t kGuestHeapDefaultAlignment = 16u;
     constexpr uint32_t kGuestHeapSafetyPad = 0x1000u;
-    constexpr uint32_t kGuestHeapHardLimit = 0x01F00000u;
 
     constexpr uint32_t COP0_CAUSE_EXCCODE_MASK = 0x0000007Cu;
     constexpr uint32_t COP0_CAUSE_BD = 0x80000000u;
@@ -580,10 +580,10 @@ PS2Runtime::PS2Runtime()
     m_guestHeapBlocks.clear();
     m_guestHeapBase = kGuestHeapDefaultBase;
     m_guestHeapEnd = kGuestHeapDefaultBase;
-    m_guestHeapLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+    m_guestHeapLimit = m_guestMemoryLayout.heapCeiling;
     m_guestHeapSuggestedBase = kGuestHeapDefaultBase;
     m_guestHeapConfigured = false;
-    m_asyncCallbackStackFloor = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+    m_asyncCallbackStackFloor = m_guestMemoryLayout.callbackStackFloor;
     m_asyncCallbackStackTop = PS2_RAM_SIZE;
 }
 
@@ -912,6 +912,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
     m_debugPc.store(m_cpuContext.pc, std::memory_order_relaxed);
 
     uint32_t maxLoadedRdramEnd = kGuestHeapDefaultBase;
+    std::vector<std::pair<uint32_t, uint32_t>> loadedRdramRanges;
     uint32_t moduleBase = std::numeric_limits<uint32_t>::max();
     uint32_t moduleEnd = 0u;
     bool loadedAnySegment = false;
@@ -1013,6 +1014,8 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
         if (!scratch)
         {
             maxLoadedRdramEnd = std::max(maxLoadedRdramEnd, static_cast<uint32_t>(segmentMemEnd));
+            if (ph.memsz != 0u)
+                loadedRdramRanges.emplace_back(physAddr, static_cast<uint32_t>(segmentMemEnd));
         }
 
         if (ph.flags & 0x1u) // PF_X
@@ -1049,22 +1052,19 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
                                    ? PS2_RAM_SIZE
                                    : (maxLoadedRdramEnd + kGuestHeapSafetyPad);
     const uint32_t suggestedHeapBase = alignGuestHeapValue(paddedEnd, kGuestHeapDefaultAlignment);
+    m_loadedRdramRanges = std::move(loadedRdramRanges);
     {
-        std::lock_guard<std::mutex> lock(m_guestHeapMutex);
-        if (!m_guestHeapConfigured)
-        {
-            const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-            m_guestHeapSuggestedBase = std::min(suggestedHeapBase, hardLimit);
-            m_guestHeapBase = m_guestHeapSuggestedBase;
-            m_guestHeapEnd = m_guestHeapSuggestedBase;
-            m_guestHeapLimit = hardLimit;
-        }
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_asyncCallbackStackMutex);
-        const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
-        m_asyncCallbackStackFloor = std::min(std::max(hardLimit, suggestedHeapBase), PS2_RAM_SIZE);
-        m_asyncCallbackStackTop = PS2_RAM_SIZE;
+        std::scoped_lock lock(m_guestHeapMutex, m_asyncCallbackStackMutex);
+        m_guestMemoryLayout = {};
+        m_guestHeapBlocks.clear();
+        m_guestHeapConfigured = false;
+        m_loadedHeapBase = suggestedHeapBase;
+        m_guestHeapSuggestedBase = std::min(suggestedHeapBase, m_guestMemoryLayout.heapCeiling);
+        m_guestHeapBase = m_guestHeapSuggestedBase;
+        m_guestHeapEnd = m_guestHeapBase;
+        m_guestHeapLimit = m_guestMemoryLayout.heapCeiling;
+        m_asyncCallbackStackFloor = std::max(m_guestMemoryLayout.callbackStackFloor, suggestedHeapBase);
+        m_asyncCallbackStackTop = m_guestMemoryLayout.callbackStackTop;
     }
 
     LoadedModule module;
@@ -1094,6 +1094,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
 
     m_iopSubsystem->reset();
 
+    m_guestMemoryLayoutLocked = false;
     ps2_game_overrides::applyMatching(*this,
                                       elfPath,
                                       m_cpuContext.pc,
@@ -1726,13 +1727,21 @@ uint32_t PS2Runtime::clampGuestHeapBase(uint32_t guestBase) const
     {
         normalized &= PS2_RAM_MASK;
     }
-    const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+    if (normalized == 0u)
+        return 0u;
+
+    const uint32_t hardLimit = m_guestMemoryLayout.heapCeiling;
+    // Keep an explicit SetupHeap range clear of reservations below the ceiling.
+    if (m_guestMemoryLayout.kernelPoolBase < hardLimit)
+        normalized = std::max(normalized, m_guestMemoryLayout.kernelPoolBase + GuestMemoryLayout::kKernelPoolSize);
+    if (m_guestMemoryLayout.callbackStackFloor < hardLimit)
+        normalized = std::max(normalized, m_guestMemoryLayout.callbackStackTop);
     return std::min(normalized, hardLimit);
 }
 
 uint32_t PS2Runtime::clampGuestHeapLimit(uint32_t guestLimit) const
 {
-    const uint32_t hardLimit = std::min(kGuestHeapHardLimit, PS2_RAM_SIZE);
+    const uint32_t hardLimit = m_guestMemoryLayout.heapCeiling;
     if (guestLimit == 0u || guestLimit > hardLimit)
     {
         return hardLimit;
@@ -1906,6 +1915,54 @@ void PS2Runtime::freeGuestBlockLocked(uint32_t guestAddr)
 
     m_guestHeapBlocks[static_cast<size_t>(index)].free = true;
     coalesceGuestHeapLocked();
+}
+
+bool PS2Runtime::configureGuestMemoryLayout(const GuestMemoryLayout &layout)
+{
+    constexpr uint32_t kKernelMirrorEnd = 0x00080000u;
+    constexpr uint32_t kCallbackStackSize = 0x4000u;
+    const uint32_t alignmentMask = kGuestHeapDefaultAlignment - 1u;
+
+    if (m_guestMemoryLayoutLocked ||
+        ((layout.heapCeiling | layout.kernelPoolBase | layout.callbackStackFloor | layout.callbackStackTop) & alignmentMask) != 0u ||
+        layout.heapCeiling > PS2_RAM_SIZE ||
+        layout.kernelPoolBase < kKernelMirrorEnd ||
+        layout.kernelPoolBase > PS2_RAM_SIZE - GuestMemoryLayout::kKernelPoolSize ||
+        layout.callbackStackFloor < kKernelMirrorEnd ||
+        layout.callbackStackTop > PS2_RAM_SIZE ||
+        layout.callbackStackFloor >= layout.callbackStackTop ||
+        layout.callbackStackTop - layout.callbackStackFloor < kCallbackStackSize)
+        return false;
+
+    const uint32_t poolEnd = layout.kernelPoolBase + GuestMemoryLayout::kKernelPoolSize;
+    const auto overlaps = [](uint32_t firstBegin, uint32_t firstEnd, uint32_t secondBegin, uint32_t secondEnd)
+    {
+        return firstBegin < secondEnd && secondBegin < firstEnd;
+    };
+    const auto overlapsReservations = [&](uint32_t begin, uint32_t end)
+    {
+        return overlaps(begin, end, layout.kernelPoolBase, poolEnd) ||
+               overlaps(begin, end, layout.callbackStackFloor, layout.callbackStackTop);
+    };
+
+    std::scoped_lock lock(m_guestHeapMutex, m_asyncCallbackStackMutex);
+    if (m_guestHeapConfigured || m_loadedHeapBase >= layout.heapCeiling ||
+        overlaps(layout.kernelPoolBase, poolEnd, layout.callbackStackFloor, layout.callbackStackTop) ||
+        overlapsReservations(m_loadedHeapBase, layout.heapCeiling))
+        return false;
+
+    for (const auto &[begin, end] : m_loadedRdramRanges)
+        if (overlapsReservations(begin, end))
+            return false;
+
+    m_guestMemoryLayout = layout;
+    m_guestHeapSuggestedBase = m_loadedHeapBase;
+    m_guestHeapBase = m_guestHeapSuggestedBase;
+    m_guestHeapEnd = m_guestHeapSuggestedBase;
+    m_guestHeapLimit = layout.heapCeiling;
+    m_asyncCallbackStackFloor = layout.callbackStackFloor;
+    m_asyncCallbackStackTop = layout.callbackStackTop;
+    return true;
 }
 
 void PS2Runtime::configureGuestHeap(uint32_t guestBase, uint32_t guestLimit)
@@ -2124,14 +2181,9 @@ void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
     {
         return;
     }
-    if (base < m_asyncCallbackStackFloor)
-    {
-        std::cerr << "[runtime] stack range 0x" << std::hex << base << "-0x" << end
-                  << " covers the async callback stack area starting at 0x" << m_asyncCallbackStackFloor
-                  << std::dec << "; callbacks may corrupt it" << std::endl;
-        return;
-    }
-    m_asyncCallbackStackTop = base & ~(kGuestHeapDefaultAlignment - 1u);
+    const uint32_t alignedBase = base & ~(kGuestHeapDefaultAlignment - 1u);
+    // A main stack that covers the whole reservation leaves no callback stack space.
+    m_asyncCallbackStackTop = std::max(m_asyncCallbackStackFloor, alignedBase);
 }
 
 uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
@@ -2463,6 +2515,8 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
 void PS2Runtime::run()
 {
     m_stopRequested.store(false, std::memory_order_relaxed);
+    m_guestMemoryLayoutLocked = true;
+    ps2_syscalls::resetGuestKernelPools();
     ps2_stubs::resetSifState();
     ps2_stubs::resetCdReadCallback();
     resetIop();

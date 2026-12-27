@@ -3,6 +3,22 @@
 
 namespace ps2_syscalls
 {
+    void resetGuestKernelPools()
+    {
+        std::scoped_lock lock(g_rpc_mutex, g_bootmode_mutex, g_tls_mutex);
+        g_rpc_servers.clear();
+        g_rpc_clients.clear();
+        g_rpc_initialized = false;
+        g_rpc_next_id = 1u;
+        g_rpc_packet_index = 0u;
+        g_rpc_server_index = 0u;
+        g_rpc_active_queue = 0u;
+        g_bootmode_initialized = false;
+        g_bootmode_pool_offset = 0u;
+        g_bootmode_addresses.clear();
+        g_tls_index = 0u;
+    }
+
     void GsSetCrt(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         int interlaced = getRegU32(ctx, 4); // $a0 - 0=non-interlaced, 1=interlaced
@@ -549,18 +565,19 @@ namespace ps2_syscalls
         const uint32_t heapBase = (heapBaseRaw + 0xFu) & ~0xFu;
 
         // Silent Hill and other games often pass -1 (0xFFFFFFFF) to mean "rest of RAM".
-        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
-        uint32_t heapLimit = kDefaultGuestHeapEnd;
+        const uint32_t heapCeiling = runtime ? runtime->guestMemoryLayout().heapCeiling
+                                             : PS2Runtime::GuestMemoryLayout{}.heapCeiling;
+        uint32_t heapLimit = heapCeiling;
 
         if (heapSize != 0u && heapSize != 0xFFFFFFFFu)
         {
             const uint64_t candidate = static_cast<uint64_t>(heapBase) + static_cast<uint64_t>(heapSize);
-            heapLimit = static_cast<uint32_t>(std::min<uint64_t>(candidate, kDefaultGuestHeapEnd));
+            heapLimit = static_cast<uint32_t>(std::min<uint64_t>(candidate, heapCeiling));
         }
 
         if (heapLimit <= heapBase)
         {
-            heapLimit = kDefaultGuestHeapEnd;
+            heapLimit = heapCeiling;
         }
 
         if (runtime)
@@ -589,11 +606,7 @@ namespace ps2_syscalls
     {
         (void)rdram;
 
-        static constexpr uint32_t kDefaultGuestHeapEnd = 0x01F00000u;
-
-        const uint32_t ret = runtime
-                                 ? runtime->guestHeapLimit()
-                                 : kDefaultGuestHeapEnd;
+        const uint32_t ret = runtime ? runtime->guestHeapLimit() : PS2Runtime::GuestMemoryLayout{}.heapCeiling;
 
         setReturnU32(ctx, ret);
     }
@@ -923,7 +936,9 @@ namespace ps2_syscalls
     void QueryBootMode(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         uint32_t mode = getRegU32(ctx, 4);
-        ensureBootModeTable(rdram);
+        const uint32_t poolBase = runtime ? runtime->guestMemoryLayout().kernelPoolBase
+                                          : PS2Runtime::GuestMemoryLayout{}.kernelPoolBase;
+        ensureBootModeTable(rdram, poolBase);
         uint32_t addr = 0;
         {
             std::lock_guard<std::mutex> lock(g_bootmode_mutex);
@@ -948,7 +963,7 @@ namespace ps2_syscalls
 
         if (info->tlsBase == 0)
         {
-            info->tlsBase = allocTlsAddr(rdram);
+            info->tlsBase = allocTlsAddr(rdram, runtime->guestMemoryLayout().kernelPoolBase);
         }
 
         setReturnU32(ctx, info->tlsBase);

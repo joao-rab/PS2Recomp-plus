@@ -83,24 +83,24 @@ static bool readStackU32(uint8_t *rdram, uint32_t sp, uint32_t offset, uint32_t 
     return true;
 }
 
-static uint32_t rpcAllocPacketAddr(uint8_t *rdram)
+static uint32_t rpcAllocPacketAddr(uint8_t *rdram, uint32_t poolBase)
 {
     if (kRpcPacketPoolCount == 0)
         return 0;
 
     uint32_t slot = g_rpc_packet_index++ % kRpcPacketPoolCount;
-    uint32_t addr = kRpcPacketPoolBase + (slot * kRpcPacketSize);
+    uint32_t addr = poolBase + PS2Runtime::GuestMemoryLayout::kRpcPacketOffset + (slot * kRpcPacketSize);
     rpcZeroRdram(rdram, addr, kRpcPacketSize);
     return addr;
 }
 
-static uint32_t rpcAllocServerAddr(uint8_t *rdram)
+static uint32_t rpcAllocServerAddr(uint8_t *rdram, uint32_t poolBase)
 {
     if (kRpcServerPoolCount == 0)
         return 0;
 
     uint32_t slot = g_rpc_server_index++ % kRpcServerPoolCount;
-    uint32_t addr = kRpcServerPoolBase + (slot * kRpcServerStride);
+    uint32_t addr = poolBase + PS2Runtime::GuestMemoryLayout::kRpcServerOffset + (slot * kRpcServerStride);
     rpcZeroRdram(rdram, addr, kRpcServerStride);
     return addr;
 }
@@ -325,19 +325,19 @@ static void ensureOsdConfigInitialized()
     g_osd_config_initialized = true;
 }
 
-static uint32_t allocTlsAddr(uint8_t *rdram)
+static uint32_t allocTlsAddr(uint8_t *rdram, uint32_t poolBase)
 {
     if (!rdram || kTlsPoolCount == 0)
         return 0;
 
     std::lock_guard<std::mutex> lock(g_tls_mutex);
     uint32_t slot = g_tls_index++ % kTlsPoolCount;
-    uint32_t addr = kTlsPoolBase + (slot * kTlsBlockSize);
+    uint32_t addr = poolBase + PS2Runtime::GuestMemoryLayout::kTlsOffset + (slot * kTlsBlockSize);
     rpcZeroRdram(rdram, addr, kTlsBlockSize);
     return addr;
 }
 
-static uint32_t allocBootModeAddr(uint8_t *rdram, size_t bytes)
+static uint32_t allocBootModeAddr(uint8_t *rdram, uint32_t poolBase, size_t bytes)
 {
     if (!rdram)
         return 0;
@@ -346,17 +346,17 @@ static uint32_t allocBootModeAddr(uint8_t *rdram, size_t bytes)
     if (g_bootmode_pool_offset + aligned > kBootModePoolBytes)
         return 0;
 
-    uint32_t addr = kBootModePoolBase + g_bootmode_pool_offset;
+    uint32_t addr = poolBase + PS2Runtime::GuestMemoryLayout::kBootModeOffset + g_bootmode_pool_offset;
     g_bootmode_pool_offset += static_cast<uint32_t>(aligned);
     rpcZeroRdram(rdram, addr, aligned);
     return addr;
 }
 
-static uint32_t createBootModeEntry(uint8_t *rdram, uint8_t id, uint16_t value, uint8_t lenField, const uint32_t *data, uint8_t dataCount)
+static uint32_t createBootModeEntry(uint8_t *rdram, uint32_t poolBase, uint8_t id, uint16_t value, uint8_t lenField, const uint32_t *data, uint8_t dataCount)
 {
     uint8_t allocCount = (dataCount == 0) ? 1 : dataCount;
     size_t bytes = static_cast<size_t>(1 + allocCount) * sizeof(uint32_t);
-    uint32_t addr = allocBootModeAddr(rdram, bytes);
+    uint32_t addr = allocBootModeAddr(rdram, poolBase, bytes);
     if (!addr)
         return 0;
 
@@ -377,7 +377,7 @@ static uint32_t createBootModeEntry(uint8_t *rdram, uint8_t id, uint16_t value, 
     return addr;
 }
 
-static void ensureBootModeTable(uint8_t *rdram)
+static void ensureBootModeTable(uint8_t *rdram, uint32_t poolBase)
 {
     std::lock_guard<std::mutex> lock(g_bootmode_mutex);
     if (g_bootmode_initialized)
@@ -389,12 +389,12 @@ static void ensureBootModeTable(uint8_t *rdram)
     const uint32_t boot3Data[1] = {0};
     const uint32_t boot5Data[1] = {0};
 
-    g_bootmode_addresses[1] = createBootModeEntry(rdram, 1, 0, 0, nullptr, 0);
-    g_bootmode_addresses[3] = createBootModeEntry(rdram, 3, 0, 1, boot3Data, 1);
-    g_bootmode_addresses[4] = createBootModeEntry(rdram, 4, 0, 0, nullptr, 0);
-    g_bootmode_addresses[5] = createBootModeEntry(rdram, 5, 0, 1, boot5Data, 1);
-    g_bootmode_addresses[6] = createBootModeEntry(rdram, 6, 0, 0, nullptr, 0);
-    g_bootmode_addresses[7] = createBootModeEntry(rdram, 7, 0, 0, nullptr, 0);
+    g_bootmode_addresses[1] = createBootModeEntry(rdram, poolBase, 1, 0, 0, nullptr, 0);
+    g_bootmode_addresses[3] = createBootModeEntry(rdram, poolBase, 3, 0, 1, boot3Data, 1);
+    g_bootmode_addresses[4] = createBootModeEntry(rdram, poolBase, 4, 0, 0, nullptr, 0);
+    g_bootmode_addresses[5] = createBootModeEntry(rdram, poolBase, 5, 0, 1, boot5Data, 1);
+    g_bootmode_addresses[6] = createBootModeEntry(rdram, poolBase, 6, 0, 0, nullptr, 0);
+    g_bootmode_addresses[7] = createBootModeEntry(rdram, poolBase, 7, 0, 0, nullptr, 0);
 
     g_bootmode_initialized = true;
 }
