@@ -1230,6 +1230,18 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
         return true;
     }
 
+    if ((address == 0x1000B000u || address == 0x1000B400u) && (value & 0x100u) == 0u)
+    {
+        // Stopping a running IPU channel only clears STR: the other CHCR fields, TAG included, are
+        // locked while it runs, and drivers read them back to resume the chain later.
+        uint32_t &chcr = m_ioRegisters[address];
+        if ((chcr & 0x100u) != 0u)
+        {
+            chcr &= ~0x100u;
+            return true;
+        }
+    }
+
     if (address == 0x1000E010u)
     {
         const uint32_t current = m_ioRegisters.count(address) ? m_ioRegisters[address] : 0u;
@@ -1644,6 +1656,75 @@ bool PS2Memory::tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr)
     const uint32_t mode = (chcr >> 2u) & 0x3u;
     if (mode == 1u && channelBase == kSprToChannel)
         return processToScratchpadChain(chcr);
+    if (mode == 1u && channelBase == kSprFromChannel)
+    {
+        // Destination chain: each tag sits in the scratchpad at SADR, followed by its data, and names where
+        // in main memory that data goes. cnts/cnt continue with the next tag, end stops.
+        static constexpr uint32_t kDCtrl = 0x1000E000u;
+        static constexpr uint32_t kDRbsr = 0x1000E040u;
+        static constexpr uint32_t kDRbor = 0x1000E050u;
+        static constexpr uint32_t kSprMask = PS2_SCRATCHPAD_SIZE - 1u;
+        uint32_t sadr = m_ioRegisters[kSprFromChannel + 0x80u] & 0x3FF0u;
+        uint32_t madr = m_ioRegisters[kSprFromChannel + 0x10u];
+        uint32_t qwc = m_ioRegisters[kSprFromChannel + 0x20u] & 0xFFFFu;
+        const bool tagInterrupts = (chcr & (1u << 7)) != 0u;
+        // D_CTRL.MFD (2 = VIF1, 3 = GIF): writes land in the memory FIFO ring.
+        const bool memoryFifo = ((m_ioRegisters[kDCtrl] >> 2u) & 0x3u) >= 2u;
+        const uint32_t ringMask = m_ioRegisters[kDRbsr] & 0x7FFFFFF0u;
+        const uint32_t ringBase = m_ioRegisters[kDRbor] & 0x7FFFFFF0u;
+
+        bool end = false;
+        uint32_t stallEnd = 0u;
+        for (uint32_t tags = 0; tags < 65536u; ++tags)
+        {
+            for (; qwc != 0u; --qwc)
+            {
+                if (memoryFifo)
+                    madr = ringBase | (madr & ringMask);
+                const uint32_t destination = ps2DmacAddressToEe(madr);
+                if (!isScratchpad(destination))
+                {
+                    uint32_t offset = 0u;
+                    try
+                    {
+                        offset = translateAddress(destination);
+                    }
+                    catch (const std::exception &)
+                    {
+                        offset = PS2_RAM_SIZE;
+                    }
+                    if (offset + 16u <= PS2_RAM_SIZE)
+                    {
+                        std::memcpy(m_rdram + offset, m_scratchpad + sadr, 16u);
+                        markModified(offset, 16u);
+                        stallEnd = offset + 16u;
+                    }
+                }
+                madr += 16u;
+                sadr = (sadr + 16u) & kSprMask;
+            }
+            if (end)
+                break;
+
+            uint64_t tag = 0;
+            std::memcpy(&tag, m_scratchpad + sadr, sizeof(tag));
+            sadr = (sadr + 16u) & kSprMask;
+            qwc = static_cast<uint32_t>(tag & 0xFFFFu);
+            madr = static_cast<uint32_t>(tag >> 32u);
+            const uint32_t id = static_cast<uint32_t>((tag >> 28u) & 0x7u);
+            chcr = (chcr & 0xFFFFu) | (static_cast<uint32_t>(tag) & 0xFFFF0000u);
+            end = (id != 0u && id != 1u) || (tagInterrupts && ((tag >> 31u) & 1u) != 0u);
+        }
+
+        m_ioRegisters[kSprFromChannel] = chcr;
+        m_ioRegisters[kSprFromChannel + 0x10u] = madr;
+        m_ioRegisters[kSprFromChannel + 0x20u] = 0u;
+        m_ioRegisters[kSprFromChannel + 0x80u] = sadr;
+        completeDmacChannel(kSprFromChannel, 8u);
+        if (stallEnd != 0u)
+            advanceDmaStallAddress(kStallSourceFromSpr, stallEnd);
+        return true;
+    }
     if (mode != 0u)
         return false;
 
@@ -1857,7 +1938,15 @@ bool PS2Memory::tryStartIpuDma(uint32_t channelBase, uint32_t chcr)
         return false;
 
     // The channel stays live: the IPU pulls quadwords as its FIFO drains (see pullToIpu).
+    // Resuming a chain that was stopped mid-block: QWC finishes the current tag, and CHCR.TAG still says
+    // whether that tag ended the chain. Forgetting it runs past the end and re-reads stale ring data.
     m_toIpuLastTag = false;
+    if (((chcr >> 2u) & 0x3u) == 1u && (m_ioRegisters[kToIpu + 0x20u] & 0xFFFFu) != 0u)
+    {
+        const uint32_t id = (chcr >> 28u) & 0x7u;
+        const bool tagIrq = (chcr & 0x80000000u) != 0u && (chcr & (1u << 7)) != 0u;
+        m_toIpuLastTag = id == 0u || id == 7u || tagIrq;
+    }
     m_ipu.inputAvailable();
     return true;
 }
