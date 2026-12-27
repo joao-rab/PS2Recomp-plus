@@ -113,6 +113,7 @@ public:
     void stopVulkanRenderer();
     [[nodiscard]] bool usesVulkanRenderer() const;
     void queueVBlank();
+    bool setVulkanScale(int scale);
     void setScanoutPolicy(GSScanoutPolicy policy);
     [[nodiscard]] GSScanoutPolicy scanoutPolicy() const;
 

@@ -17,6 +17,7 @@ public:
     void writeRegister(uint8_t address, uint64_t value);
     void queueVBlank(const GSPresentationRequest &request);
     void finish();
+    void setScale(int scale);
     void resetRegisters();
 
     uint32_t readFifo(uint8_t *destination, uint32_t size);

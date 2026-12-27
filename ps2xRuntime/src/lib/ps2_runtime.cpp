@@ -403,6 +403,30 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
     static std::vector<uint8_t> s_scratch;
     static std::vector<uint8_t> s_uploadBuffer(DEFAULT_FB_SIZE, 0u);
 
+    if (rt->gs().usesVulkanRenderer())
+    {
+        uint32_t width = 0u, height = 0u;
+        if (rt->gs().copyLatchedHostPresentationFrame(s_scratch, width, height))
+        {
+            if (width != static_cast<uint32_t>(tex.width) || height != static_cast<uint32_t>(tex.height))
+            {
+                Image image{ s_scratch.data(), static_cast<int>(width), static_cast<int>(height),
+                             1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+                const Texture2D next = LoadTextureFromImage(image);
+                if (next.id != 0u)
+                {
+                    UnloadTexture(tex);
+                    tex = next;
+                }
+            }
+            else
+                UpdateTexture(tex, s_scratch.data());
+        }
+        outWidth = static_cast<uint32_t>(tex.width);
+        outHeight = static_cast<uint32_t>(tex.height);
+        return;
+    }
+
     const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
     // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
     // scripted run's log shows where the game drops below full speed. The same line counts

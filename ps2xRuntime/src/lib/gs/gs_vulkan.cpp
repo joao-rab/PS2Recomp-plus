@@ -578,6 +578,26 @@ void GSVulkanBackend::finish()
     m_impl->call([&] { m_impl->gs.flush(); m_impl->device.wait_idle(); });
 }
 
+void GSVulkanBackend::setScale(int scale)
+{
+    auto *impl = m_impl.get();
+    m_impl->enqueue({[impl, scale]
+    {
+        if (impl->scale == scale)
+            return;
+        impl->gs.flush();
+        impl->device.wait_idle();
+        impl->gs.set_super_sampling_rate(samplingFor(scale), true, scale >= 2);
+        impl->scale = scale;
+        impl->blit.capturedPage = kNoPage;
+        impl->blit.fresh = false;
+        impl->capturedFrames = 0;
+        impl->displayPages = {};
+        impl->appliedPages = {};
+        impl->applyHacks();
+    }});
+}
+
 void GSVulkanBackend::resetRegisters()
 {
     m_impl->call([&]
@@ -692,6 +712,7 @@ void GSVulkanBackend::writeRegister(uint8_t, uint64_t) {}
 void GSVulkanBackend::queueVBlank(const GSPresentationRequest &) {}
 void GSVulkanBackend::finish() {}
 void GSVulkanBackend::resetRegisters() {}
+void GSVulkanBackend::setScale(int) {}
 uint32_t GSVulkanBackend::readFifo(uint8_t *, uint32_t) { return 0; }
 void GSVulkanBackend::snapshotVram(std::vector<uint8_t> &out) { out.clear(); }
 uint32_t GSVulkanBackend::readPixel(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return 0; }

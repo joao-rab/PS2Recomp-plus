@@ -145,6 +145,15 @@ bool GS::usesVulkanRenderer() const
     return m_vulkan != nullptr;
 }
 
+bool GS::setVulkanScale(int scale)
+{
+    std::lock_guard lock(m_stateMutex);
+    if (!m_vulkan || (scale != 1 && scale != 2 && scale != 4))
+        return false;
+    m_vulkan->setScale(scale);
+    return true;
+}
+
 void GS::queueVBlank()
 {
     std::lock_guard lock(m_stateMutex);
