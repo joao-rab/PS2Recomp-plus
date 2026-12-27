@@ -4,6 +4,7 @@
 
 #if defined(PS2X_HAVE_VULKAN_GS)
 #include "gs_gif_stream.h"
+#include "gs_vram_opacity.h"
 #include "gs_interface.hpp"
 #include "ThreadNaming.h"
 #include "context.hpp"
@@ -131,6 +132,7 @@ struct GSVulkanBackend::Impl
     Vulkan::Device device;
     GSInterface gs;
     RegisterState initialRegisters{};
+    std::unique_ptr<GSVramOpacity> opacity;
     int scale = 1;
     int textureFilter = 0;
     bool profile = false, measurePasses = false;
@@ -208,6 +210,11 @@ struct GSVulkanBackend::Impl
         gs.write_register(RegisterAddr::PRMODECONT, uint64_t{1});
         gs.write_register(RegisterAddr::COLCLAMP, uint64_t{1});
         initialRegisters = gs.get_register_state();
+        if (optionEnabled("PS2X_VK_OPACITY_PROOF"))
+        {
+            opacity = std::make_unique<GSVramOpacity>(vram);
+            gs.set_texture_watch(opacity.get());
+        }
         applyHacks();
         std::fprintf(stderr, "[vulkan-gs] %s, %dx scanout\n",
                      device.get_gpu_properties().deviceName, scale);
@@ -602,6 +609,8 @@ void GSVulkanBackend::resetRegisters()
 {
     m_impl->call([&]
     {
+        if (m_impl->opacity)
+            m_impl->opacity->invalidate();
         m_impl->gs.restore_register_state(m_impl->initialRegisters);
         m_impl->fifoTail.clear();
         m_impl->blit = {};
@@ -684,6 +693,8 @@ void GSVulkanBackend::writePixel(uint32_t psm, uint32_t base, uint32_t width, ui
             m_impl->cpuVramAccess.Initialize(vram, kVramBytes);
             m_impl->cpuVramAccess.WriteVram(psm, base, width, x, y, value);
             m_impl->gs.end_vram_write(0, kVramBytes);
+            if (m_impl->opacity)
+                m_impl->opacity->invalidate();
         }
     });
 }
