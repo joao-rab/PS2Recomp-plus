@@ -667,12 +667,14 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                           uint32_t &outHeight,
                                           uint32_t *outDisplayFbp,
                                           uint32_t *outSourceFbp,
-                                          bool *outUsedPreferred) const
+                                          bool *outUsedPreferred,
+                                          uint64_t *lastVulkanFrame) const
 {
     {
         std::lock_guard backendLock(m_backendLifetimeMutex);
         if (m_vulkan)
-            return m_vulkan->copyFrame(outPixels, outWidth, outHeight, outDisplayFbp, outSourceFbp, outUsedPreferred);
+            return m_vulkan->copyFrame(outPixels, outWidth, outHeight, outDisplayFbp, outSourceFbp,
+                                       outUsedPreferred, lastVulkanFrame);
     }
     std::lock_guard<std::mutex> lock(m_presentationMutex);
     if (!m_hasHostPresentationFrame || m_hostPresentationFrame.empty())

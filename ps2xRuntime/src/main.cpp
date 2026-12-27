@@ -195,10 +195,11 @@ int main(int argc, char *argv[])
             windowTitle += elfName;
         }
 
+#if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
+        PS2DebugPanel debugPanel;
+#endif
         PS2Runtime runtime;
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
-        // This hook is to prevent leak rlimgui deps to recompiler etc
-        PS2DebugPanel debugPanel;
         runtime.setDebugUiCallbacks(
             [](PS2Runtime &rt, void *userData)
             {

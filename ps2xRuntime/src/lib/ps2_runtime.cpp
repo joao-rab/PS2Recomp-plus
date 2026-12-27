@@ -2692,6 +2692,7 @@ void PS2Runtime::run()
 
     uint64_t tick = 0;
     uint64_t lastHostTick = UINT64_MAX;
+    uint64_t lastVulkanFrame = 0;
     std::vector<uint8_t> hostPixels;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
@@ -2710,7 +2711,12 @@ void PS2Runtime::run()
             const auto currentTick = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
             bool haveFrame = false;
             uint32_t width = 0, height = 0;
-            if (lastHostTick != currentTick)
+            if (usingVulkan)
+            {
+                haveFrame = m_gs.copyLatchedHostPresentationFrame(hostPixels, width, height,
+                                                                  nullptr, nullptr, nullptr, &lastVulkanFrame);
+            }
+            else if (lastHostTick != currentTick)
             {
                 m_gs.latchHostPresentationFrame();
                 haveFrame = m_gs.copyLatchedHostPresentationFrame(hostPixels, width, height);

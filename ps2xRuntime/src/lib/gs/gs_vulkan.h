@@ -29,7 +29,8 @@ public:
     void writePixel(uint32_t psm, uint32_t base, uint32_t width, uint32_t x, uint32_t y, uint32_t value);
 
     bool copyFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height,
-                   uint32_t *displayPage, uint32_t *sourcePage, bool *usedBlitSource) const;
+                   uint32_t *displayPage, uint32_t *sourcePage, bool *usedBlitSource,
+                   uint64_t *lastFrame = nullptr) const;
 
 private:
     struct Impl;

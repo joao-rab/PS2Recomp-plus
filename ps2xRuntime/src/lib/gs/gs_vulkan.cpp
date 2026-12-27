@@ -164,6 +164,7 @@ struct GSVulkanBackend::Impl
 
     mutable std::mutex frameMutex;
     Frame latest;
+    uint64_t publishedFrames = 0;
 
     struct Work
     {
@@ -501,6 +502,7 @@ struct GSVulkanBackend::Impl
 #endif
         std::lock_guard lock(frameMutex);
         latest = std::move(frame);
+        ++publishedFrames;
     }
 
     void present(const GSPresentationRequest &request)
@@ -757,10 +759,17 @@ void GSVulkanBackend::writePixel(uint32_t psm, uint32_t base, uint32_t width, ui
 }
 
 bool GSVulkanBackend::copyFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height,
-                                 uint32_t *displayPage, uint32_t *sourcePage, bool *usedBlitSource) const
+                                 uint32_t *displayPage, uint32_t *sourcePage, bool *usedBlitSource,
+                                 uint64_t *lastFrame) const
 {
     std::lock_guard lock(m_impl->frameMutex);
     const Frame &frame = m_impl->latest;
+    if (lastFrame)
+    {
+        if (frame.pixels.empty() || *lastFrame == m_impl->publishedFrames)
+            return false;
+        *lastFrame = m_impl->publishedFrames;
+    }
     out = frame.pixels;
     width = frame.width;
     height = frame.height;
@@ -786,5 +795,5 @@ uint32_t GSVulkanBackend::readFifo(uint8_t *, uint32_t) { return 0; }
 void GSVulkanBackend::snapshotVram(std::vector<uint8_t> &out) { out.clear(); }
 uint32_t GSVulkanBackend::readPixel(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return 0; }
 void GSVulkanBackend::writePixel(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
-bool GSVulkanBackend::copyFrame(std::vector<uint8_t> &, uint32_t &, uint32_t &, uint32_t *, uint32_t *, bool *) const { return false; }
+bool GSVulkanBackend::copyFrame(std::vector<uint8_t> &, uint32_t &, uint32_t &, uint32_t *, uint32_t *, bool *, uint64_t *) const { return false; }
 #endif
