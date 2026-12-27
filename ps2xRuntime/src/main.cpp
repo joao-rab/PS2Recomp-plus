@@ -11,6 +11,7 @@
 #include <iostream>
 #include <string>
 #include <filesystem>
+#include <fstream>
 #include <exception>
 #include <algorithm>
 #include <cstdlib>
@@ -157,6 +158,25 @@ int main(int argc, char *argv[])
     {
         std::filesystem::path pathObj = getExecutablePath(argc, argv);
 
+        if (argc > 3)
+        {
+            std::cerr << "Usage: ps2EntryRunner [guest.elf [disc.iso]]" << std::endl;
+            return 1;
+        }
+
+        std::filesystem::path discImage;
+        if (argc == 3)
+        {
+            discImage = argv[2];
+            std::error_code error;
+            if (!std::filesystem::is_regular_file(discImage, error) ||
+                !std::ifstream(discImage, std::ios::binary))
+            {
+                std::cerr << "Cannot read disc image " << discImage << std::endl;
+                return 1;
+            }
+        }
+
         std::string filePathStr = pathObj.string();
         std::string elfName = pathObj.filename().string();
         const std::string normalizedId = normalizeDiscSerial(elfName);
@@ -208,14 +228,20 @@ int main(int argc, char *argv[])
             return 1;
         }
 
+        if (!discImage.empty())
+        {
+            auto paths = PS2Runtime::getIoPaths();
+            paths.cdImage = discImage;
+            PS2Runtime::setIoPaths(paths);
+            std::cout << "Disc image " << PS2Runtime::getIoPaths().cdImage << std::endl;
+        }
+
         runtime.run();
 
 #ifdef _DEBUG
         ps2_log::print_saved_location();
 #endif
-        std::cout.flush();
-        std::cerr.flush();
-        std::_Exit(0);
+        return 0;
     }
     catch (const std::exception &e)
     {
