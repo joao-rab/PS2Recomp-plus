@@ -199,6 +199,19 @@ private:
         uint64_t issueCycle = 0;
         bool active = false;
         bool currentTagEop = false;
+
+        void resetTransfer()
+        {
+            // The next transfer overwrites each qword before the packet is read.
+            sourceAddress = 0u;
+            totalBytes = 0u;
+            copiedBytes = 0u;
+            currentTagEnd = 0u;
+            cycleCredit = 0u;
+            issueCycle = 0u;
+            active = false;
+            currentTagEop = false;
+        }
     };
 
     static constexpr uint32_t kFmacLatency = 4u;
@@ -246,6 +259,7 @@ private:
     uint32_t m_activeVuDataSize = 0;
     GS *m_activeGs = nullptr;
     PS2Memory *m_activeMemory = nullptr;
+    bool m_interpreterPipelineDirty = true;
     bool m_stopRequested = false;
     bool m_pendingHaltD = false;
     bool m_pendingHaltT = false;
