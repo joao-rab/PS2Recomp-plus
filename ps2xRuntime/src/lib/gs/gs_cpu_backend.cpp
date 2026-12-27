@@ -4290,8 +4290,8 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
     // In interlaced field mode (SMODE2 INT=1, FFMD=0) each field reads alternate lines of the same
     // full-height buffer and a TV shows both, so the host presents the whole buffer instead of
     // line-doubling one field, which halved the vertical resolution.
-    // SMODE2 INT=1 FFMD=1 (modo quadro): o buffer tem metade das linhas de DISPLAY;
-    // le so essas e duplica cada uma, como a TV mostra.
+    // SMODE2.INT=1 and FFMD=1 select frame mode. The buffer contains half the display lines;
+    // duplicate each source line for scanout.
     const bool frameMode = smode2.interlaced && smode2.frameMode;
     auto lineDouble = [&](PresentationFrame &frame)
     {
