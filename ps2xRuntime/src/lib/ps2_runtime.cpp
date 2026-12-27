@@ -1485,9 +1485,17 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
 
     RecompiledFunction targetFn = lookupFunction(targetPc);
     const uint32_t entryPc = ctx->pc;
+    const uint32_t entryStackPointer = getRegU32(ctx, 29);
     targetFn(rdram, ctx, this);
 
     if (isStopRequested() || ctx->pc == 0u)
+    {
+        return false;
+    }
+
+    // A checkpoint in a recursive call can leave a familiar PC with a deeper guest frame.
+    // Let the scheduler resume that frame instead of continuing the host call as if it returned.
+    if (getRegU32(ctx, 29) != entryStackPointer)
     {
         return false;
     }
