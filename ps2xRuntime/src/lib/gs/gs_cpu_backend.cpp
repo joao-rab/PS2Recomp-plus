@@ -958,8 +958,9 @@ namespace
                 return hi;
             return static_cast<int>(pixel);
         };
-        const int ofx = static_cast<int>(ctx.xyoffset.ofx >> 4);
-        const int ofy = static_cast<int>(ctx.xyoffset.ofy >> 4);
+        // Vertices and offset both carry 1/16 pixel; round the offset's fraction outwards.
+        const int ofx = static_cast<int>((ctx.xyoffset.ofx + 15u) >> 4);
+        const int ofy = static_cast<int>((ctx.xyoffset.ofy + 15u) >> 4);
         const int sx0 = static_cast<int>(ctx.scissor.x0), sx1 = static_cast<int>(ctx.scissor.x1);
         const int sy0 = static_cast<int>(ctx.scissor.y0), sy1 = static_cast<int>(ctx.scissor.y1);
         PixelBounds bounds;
@@ -968,9 +969,9 @@ namespace
         if (maxX - ofx < sx0 || minX - ofx > sx1 + 1 || maxY - ofy < sy0 || minY - ofy > sy1 + 1)
             return bounds;
         bounds.x0 = toPixel(std::floor(static_cast<double>(minX)), ofx, sx0, sx1);
-        bounds.x1 = toPixel(std::ceil(static_cast<double>(maxX)), ofx, sx0, sx1);
+        bounds.x1 = toPixel(std::ceil(static_cast<double>(maxX)), static_cast<int>(ctx.xyoffset.ofx >> 4), sx0, sx1);
         bounds.y0 = toPixel(std::floor(static_cast<double>(minY)), ofy, sy0, sy1);
-        bounds.y1 = toPixel(std::ceil(static_cast<double>(maxY)), ofy, sy0, sy1);
+        bounds.y1 = toPixel(std::ceil(static_cast<double>(maxY)), static_cast<int>(ctx.xyoffset.ofy >> 4), sy0, sy1);
         return bounds;
     }
 
@@ -2361,6 +2362,7 @@ struct GSCpuBackend::PixelPipeline
     u32 zbp = 0;
     u32 zpsm = 0;
     uint32_t ztestMethod = 0;
+    bool depthEnabled = true;
     bool destinationAlphaTestNeedsRead = false;
     bool framebuffer16 = false;
     bool fbaSetsAlpha = false;
@@ -2674,7 +2676,7 @@ PS2_FORCE_INLINE bool GSCpuBackend::WritePixelFor(const PixelPipeline &pipe, int
         }
     }
 
-    if (writeMask.writeDepth && !ctx.zbuf.zmask)
+    if (writeMask.writeDepth && pipe.depthEnabled && !ctx.zbuf.zmask)
     {
         if (hasDepthOffset)
         {
@@ -2901,7 +2903,7 @@ uint32_t GSCpuBackend::WriteSpanFor(const PixelPipeline &pipe, int y, SpanPixels
                 RecordUndo(pipe, framePixel, x, y);
             writeTarget(fpsm, framePixel, pixel);
         }
-        if (writeDepth && !ctx.zbuf.zmask)
+        if (writeDepth && pipe.depthEnabled && !ctx.zbuf.zmask)
         {
             uint8_t *depthPixel = m_vram + depthOff[i];
             if (pipe.undo)
@@ -2933,7 +2935,9 @@ GSCpuBackend::PixelPipeline GSCpuBackend::MakePixelPipeline(const GSDrawState &s
     pipe.fpsm = ctx.frame.psm;
     pipe.zbp = GSInternal::framePageBaseToBlock(ctx.zbuf.zbp);
     pipe.zpsm = ctx.zbuf.psm;
-    pipe.ztestMethod = static_cast<uint32_t>((ctx.test >> 17) & 3u);
+    // TEST.ZTE = 0: every pixel passes whatever ZTST says, and the depth buffer is left alone.
+    pipe.depthEnabled = ((ctx.test >> 16) & 1u) != 0u;
+    pipe.ztestMethod = pipe.depthEnabled ? static_cast<uint32_t>((ctx.test >> 17) & 3u) : 1u;
     pipe.destinationAlphaTestNeedsRead = ((ctx.test >> 14) & 0x1u) != 0u &&
                                          (pipe.fpsm == GS_PSM_CT32 || pipe.fpsm == GS_PSM_CT16 || pipe.fpsm == GS_PSM_CT16S);
     pipe.framebuffer16 = bitsPerPixel(pipe.fpsm) == 16;
@@ -3183,26 +3187,27 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
     const GSVertex &v1 = batch.vertices[1];
     const auto &ctx = state.context;
 
-    int ofx = ctx.xyoffset.ofx >> 4;
-    int ofy = ctx.xyoffset.ofy >> 4;
-
-    int x0 = static_cast<int>(v0.x) - ofx;
-    int y0 = static_cast<int>(v0.y) - ofy;
-    int x1 = static_cast<int>(v1.x) - ofx;
-    int y1 = static_cast<int>(v1.y) - ofy;
+    // GS samples at integer coordinates: a pixel belongs to the sprite when left <= x < right, with the edges
+    // kept at their 1/16 precision.
+    float left = v0.x - static_cast<float>(ctx.xyoffset.ofx) / 16.0f;
+    float top = v0.y - static_cast<float>(ctx.xyoffset.ofy) / 16.0f;
+    float right = v1.x - static_cast<float>(ctx.xyoffset.ofx) / 16.0f;
+    float bottom = v1.y - static_cast<float>(ctx.xyoffset.ofy) / 16.0f;
     u32 z1 = static_cast<u32>(v1.z);
 
-    if (x0 > x1)
-        std::swap(x0, x1);
-    if (y0 > y1)
-        std::swap(y0, y1);
+    const bool flipX = left > right;
+    const bool flipY = top > bottom;
+    if (flipX)
+        std::swap(left, right);
+    if (flipY)
+        std::swap(top, bottom);
 
-    const int unclippedX0 = x0;
-    const int unclippedY0 = y0;
-    const int spanX = std::max(1, x1 - x0);
-    const int spanY = std::max(1, y1 - y0);
-    const int unclippedX1 = unclippedX0 + spanX - 1;
-    const int unclippedY1 = unclippedY0 + spanY - 1;
+    const int unclippedX0 = static_cast<int>(std::ceil(left));
+    const int unclippedY0 = static_cast<int>(std::ceil(top));
+    const int unclippedX1 = static_cast<int>(std::ceil(right)) - 1;
+    const int unclippedY1 = static_cast<int>(std::ceil(bottom)) - 1;
+    if (unclippedX1 < unclippedX0 || unclippedY1 < unclippedY0)
+        return;
 
     // If the sprite rectangle is fully outside scissor, nothing should render.
     if (unclippedX1 < ctx.scissor.x0 || unclippedX0 > ctx.scissor.x1 ||
@@ -3232,10 +3237,10 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
         float u0f, v0f, u1f, v1f;
         if (state.prim.fst)
         {
-            u0f = static_cast<float>(v0.u >> 4);
-            v0f = static_cast<float>(v0.v >> 4);
-            u1f = static_cast<float>(v1.u >> 4);
-            v1f = static_cast<float>(v1.v >> 4);
+            u0f = static_cast<float>(v0.u) / 16.0f;
+            v0f = static_cast<float>(v0.v) / 16.0f;
+            u1f = static_cast<float>(v1.u) / 16.0f;
+            v1f = static_cast<float>(v1.v) / 16.0f;
         }
         else
         {
@@ -3247,12 +3252,12 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
             v1f = (v1.t / q1) * static_cast<float>(texH);
         }
 
-        float spriteW = static_cast<float>(spanX);
-        float spriteH = static_cast<float>(spanY);
-        if (spriteW < 1.0f)
-            spriteW = 1.0f;
-        if (spriteH < 1.0f)
-            spriteH = 1.0f;
+        if (flipX)
+            std::swap(u0f, u1f);
+        if (flipY)
+            std::swap(v0f, v1f);
+        const float spriteW = right - left;
+        const float spriteH = bottom - top;
 
         // Texel coordinates depend only on the column or the row, so wrap them once per axis
         // with exactly the arithmetic SampleTexture applies to each pixel.
@@ -3280,7 +3285,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
         columns.resize(static_cast<size_t>(drawX1 - drawX0 + 1));
         for (int x = drawX0; x <= drawX1; ++x)
         {
-            float tx = (static_cast<float>(x - unclippedX0) + 0.5f) / spriteW;
+            float tx = (static_cast<float>(x) - left) / spriteW;
             float texUf = u0f + (u1f - u0f) * tx;
             columns[static_cast<size_t>(x - drawX0)] =
                 PrepareTextureAxis(axisCoordinate(texUf, texW), texW, wrapU, minU, maxU, state.linearFilter);
@@ -3290,7 +3295,7 @@ void GSCpuBackend::DrawSprite(const GSPrimitiveBatch &batch, const RasterContext
         const TextureSampler sampler = MakeTextureSampler(state, *raster.cache, raster.clut);
         for (int y = raster.firstRow(drawY0); y <= raster.lastRow(drawY1); ++y)
         {
-            float ty = (static_cast<float>(y - unclippedY0) + 0.5f) / spriteH;
+            float ty = (static_cast<float>(y) - top) / spriteH;
             float texVf = v0f + (v1f - v0f) * ty;
             const TextureAxis row = PrepareTextureAxis(axisCoordinate(texVf, texH), texH, wrapV, minV, maxV, state.linearFilter);
 
@@ -3388,15 +3393,15 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
     const GSVertex &v2 = batch.vertices[2];
     const auto &ctx = state.context;
 
-    int ofx = ctx.xyoffset.ofx >> 4;
-    int ofy = ctx.xyoffset.ofy >> 4;
+    const float ofx = static_cast<float>(ctx.xyoffset.ofx) / 16.0f;
+    const float ofy = static_cast<float>(ctx.xyoffset.ofy) / 16.0f;
 
-    float fx0 = v0.x - static_cast<float>(ofx);
-    float fy0 = v0.y - static_cast<float>(ofy);
-    float fx1 = v1.x - static_cast<float>(ofx);
-    float fy1 = v1.y - static_cast<float>(ofy);
-    float fx2 = v2.x - static_cast<float>(ofx);
-    float fy2 = v2.y - static_cast<float>(ofy);
+    float fx0 = v0.x - ofx;
+    float fy0 = v0.y - ofy;
+    float fx1 = v1.x - ofx;
+    float fy1 = v1.y - ofy;
+    float fx2 = v2.x - ofx;
+    float fy2 = v2.y - ofy;
 
     int minX = static_cast<int>(std::floor(std::min({fx0, fx1, fx2})));
     int maxX = static_cast<int>(std::ceil(std::max({fx0, fx1, fx2})));
@@ -3420,6 +3425,32 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
     const float invAbsDenom = 1.0f / std::fabs(denom);
     constexpr float kEdgeEpsilon = 1.0e-4f;
 
+    // Coverage: exact edge functions in 1/16 pixel units at integer pixel positions, with the top-left rule,
+    // so triangles sharing an edge never write a pixel twice nor leave a gap.
+    struct ExactEdge
+    {
+        int64_t a = 0, b = 0, c = 0; // a*x + b*y + c, positive inside
+    };
+    auto exactEdge = [&](float ax, float ay, float bx, float by) -> ExactEdge
+    {
+        const int64_t x0 = std::lround(ax * 16.0f), y0 = std::lround(ay * 16.0f);
+        const int64_t x1 = std::lround(bx * 16.0f), y1 = std::lround(by * 16.0f);
+        const int64_t sign = winding < 0.0f ? -1 : 1;
+        ExactEdge edge;
+        edge.a = (y0 - y1) * sign;
+        edge.b = (x1 - x0) * sign;
+        edge.c = -(edge.a * x0 + edge.b * y0);
+        const bool topLeft = edge.a > 0 || (edge.a == 0 && edge.b > 0);
+        if (!topLeft)
+            edge.c -= 1;
+        edge.a *= 16;
+        edge.b *= 16;
+        return edge;
+    };
+    const ExactEdge exact0 = exactEdge(fx1, fy1, fx2, fy2);
+    const ExactEdge exact1 = exactEdge(fx2, fy2, fx0, fy0);
+    const ExactEdge exact2 = exactEdge(fx0, fy0, fx1, fy1);
+
     // Each weight is linear in px along a row. Solving the three edge tests in double, widened by more than
     // the float evaluation can be off, bounds the columns worth testing; the exact per-pixel test below still
     // decides coverage, so the drawn pixels are unchanged while most of the bounding box is skipped.
@@ -3440,7 +3471,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
         edge.err = (std::fabs(A) * extentX + std::fabs(C) + 1.0) * 1.0e-6 * std::fabs(scale) + 1.0e-6;
         return edge;
     };
-    // Narrows [lo, hi] to the columns where a*px + b >= -eps could hold, px = x + 0.5.
+    // Narrows [lo, hi] to the columns where a*px + b >= -eps could hold, px = x.
     auto clipToEdge = [&](const EdgeBound &edge, int &lo, int &hi)
     {
         const double threshold = -static_cast<double>(kEdgeEpsilon) - edge.err - edge.b;
@@ -3450,7 +3481,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
                 hi = lo - 1;
             return;
         }
-        const double boundary = threshold / edge.a - 0.5;
+        const double boundary = threshold / edge.a;
         if (!(std::fabs(boundary) < 1.0e9))
         {
             // Beyond any column: the whole row is on one side of this edge.
@@ -3470,7 +3501,14 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
     uint64_t testedPixels = 0u;
     for (int y = raster.firstRow(minY); y <= raster.lastRow(maxY); ++y)
     {
-        float py = static_cast<float>(y) + 0.5f;
+        float py = static_cast<float>(y);
+        const int64_t row0 = exact0.b * y + exact0.c;
+        const int64_t row1 = exact1.b * y + exact1.c;
+        const int64_t row2 = exact2.b * y + exact2.c;
+        auto covered = [&](int x) -> bool
+        {
+            return ((exact0.a * x + row0) | (exact1.a * x + row1) | (exact2.a * x + row2)) >= 0;
+        };
         int spanX0 = minX;
         int spanX1 = maxX;
         {
@@ -3508,7 +3546,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
                 int count = 0;
                 for (int x = chunkX; x <= chunkEnd; ++x)
                 {
-                    float px = static_cast<float>(x) + 0.5f;
+                    float px = static_cast<float>(x);
                     float w0 = (((fy1 - fy2) * (px - fx2) + (fx2 - fx1) * (py - fy2)) * winding) * invAbsDenom;
                     float w1 = (((fy2 - fy0) * (px - fx2) + (fx0 - fx2) * (py - fy2)) * winding) * invAbsDenom;
                     float w2 = 1.0f - w0 - w1;
@@ -3516,7 +3554,7 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
                     w0s[count] = w0;
                     w1s[count] = w1;
                     w2s[count] = w2;
-                    count += (w0 < -kEdgeEpsilon || w1 < -kEdgeEpsilon || w2 < -kEdgeEpsilon) ? 0 : 1;
+                    count += covered(x) ? 1 : 0;
                 }
                 insidePixels += static_cast<uint64_t>(count);
                 // Texel coordinates exactly as SampleTexture derives them.
@@ -3608,13 +3646,13 @@ void GSCpuBackend::DrawTriangle(const GSPrimitiveBatch &batch, const RasterConte
         }
         for (int x = spanX0; x <= spanX1; ++x)
         {
-            float px = static_cast<float>(x) + 0.5f;
+            float px = static_cast<float>(x);
 
             float w0 = (((fy1 - fy2) * (px - fx2) + (fx2 - fx1) * (py - fy2)) * winding) * invAbsDenom;
             float w1 = (((fy2 - fy0) * (px - fx2) + (fx0 - fx2) * (py - fy2)) * winding) * invAbsDenom;
             float w2 = 1.0f - w0 - w1;
 
-            if (w0 < -kEdgeEpsilon || w1 < -kEdgeEpsilon || w2 < -kEdgeEpsilon)
+            if (!covered(x))
                 continue;
             ++insidePixels;
 
@@ -4252,7 +4290,23 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
     // In interlaced field mode (SMODE2 INT=1, FFMD=0) each field reads alternate lines of the same
     // full-height buffer and a TV shows both, so the host presents the whole buffer instead of
     // line-doubling one field, which halved the vertical resolution.
-    (void)smode2;
+    // SMODE2 INT=1 FFMD=1 (modo quadro): o buffer tem metade das linhas de DISPLAY;
+    // le so essas e duplica cada uma, como a TV mostra.
+    const bool frameMode = smode2.interlaced && smode2.frameMode;
+    auto lineDouble = [&](PresentationFrame &frame)
+    {
+        if (!frameMode || frame.pixels.empty())
+            return;
+        const size_t row = static_cast<size_t>(kHostFrameWidth) * 4u;
+        const uint32_t h = std::min<uint32_t>(frame.height, kHostFrameHeight / 2u);
+        frame.pixels.resize(row * kHostFrameHeight, 0u);
+        for (uint32_t y = h; y-- > 0u;)
+        {
+            std::memmove(frame.pixels.data() + (y * 2u + 1u) * row, frame.pixels.data() + y * row, row);
+            std::memmove(frame.pixels.data() + (y * 2u) * row, frame.pixels.data() + (y * 2u + 1u) * row, row);
+        }
+        frame.height = h * 2u;
+    };
     const GSFrameReg displayFrame1 = decodeDisplayFrame(request.dispfb1);
     const GSFrameReg displayFrame2 = decodeDisplayFrame(request.dispfb2);
     const GSDisplayReadOrigin origin1 = decodeDisplayReadOrigin(request.dispfb1);
@@ -4260,6 +4314,11 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
     uint32_t width1 = 0u, height1 = 0u, width2 = 0u, height2 = 0u;
     decodeDisplaySize(request.display1, width1, height1);
     decodeDisplaySize(request.display2, width2, height2);
+    if (frameMode)
+    {
+        height1 /= 2u;
+        height2 /= 2u;
+    }
     const bool valid1 = pmode.enableCrt1 && hasDisplaySetup(request.display1, displayFrame1);
     const bool valid2 = pmode.enableCrt2 && hasDisplaySetup(request.display2, displayFrame2);
     if (!valid1 && !valid2)
@@ -4347,6 +4406,7 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
             normalizePresentationAlpha(result.pixels, result.width, result.height);
             result.displayFbp = displayFrame1.fbp;
             result.sourceFbp = selected1.fbp;
+            lineDouble(result);
             return result;
         }
     }
@@ -4361,5 +4421,6 @@ PresentationFrame GSCpuBackend::PresentFromLocalMemory(const GSPresentationReque
     normalizePresentationAlpha(result.pixels, result.width, result.height);
     result.displayFbp = displayFrame.fbp;
     result.sourceFbp = selected.fbp;
+    lineDouble(result);
     return result;
 }
