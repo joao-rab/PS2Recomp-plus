@@ -850,7 +850,8 @@ void EeScheduler::transferIfRequested(bool interruptSafe)
 int EeScheduler::createSemaphore(int initCount, int maxCount, uint32_t attr, uint32_t option)
 {
     assertExecutor();
-    if (maxCount <= 0 || initCount < 0 || initCount > maxCount)
+    // A zero maximum denotes a semaphore with no explicit limit.
+    if (maxCount < 0 || initCount < 0 || (maxCount > 0 && initCount > maxCount))
     {
         return KE_ERROR;
     }
@@ -910,7 +911,8 @@ int EeScheduler::signalSemaphore(int id, bool interruptSafe)
         publishSnapshot();
         return id;
     }
-    if (object->count == object->maxCount)
+    if (object->count == std::numeric_limits<int>::max() ||
+        (object->maxCount > 0 && object->count >= object->maxCount))
     {
         return KE_SEMA_OVF;
     }
