@@ -318,6 +318,11 @@ public:
     // Configure from a matching game override after loading the ELF and before execution.
     [[nodiscard]] bool setOverlayResolver(OverlayResolver resolver);
 
+    using PadInputFilter = std::function<void(std::span<const uint8_t> rdram, ps2_pad::ReadApi api, int port, int slot,
+                                              ps2_pad::Payload payload)>;
+    [[nodiscard]] bool setPadInputFilter(PadInputFilter filter);
+    void filterPadInput(ps2_pad::ReadApi api, int port, int slot, ps2_pad::Payload payload);
+
     enum class GuestBranchKind
     {
         DirectJump,
@@ -536,6 +541,7 @@ private:
     std::optional<ps2x::iop::GameIdentity> m_gameIdentity;
     std::string m_gameStorageKey;
     OverlayResolver m_overlayResolver;
+    PadInputFilter m_padInputFilter;
     PS2Vfs m_vfs;
     VU1Interpreter m_vu0{VU1Interpreter::Unit::VU0};
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};

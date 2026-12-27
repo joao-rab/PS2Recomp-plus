@@ -3,6 +3,20 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
+
+namespace ps2_pad
+{
+    enum class ReadApi : uint8_t
+    {
+        Libpad,
+        Libpad2,
+    };
+
+    // Active-low buttons, four stick axes, then twelve pressure bytes.
+    inline constexpr size_t kPayloadSize = 18u;
+    using Payload = std::span<uint8_t, kPayloadSize>;
+}
 
 class PSPadBackend
 {

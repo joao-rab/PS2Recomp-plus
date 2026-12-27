@@ -866,6 +866,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
     m_gameIdentity.reset();
     m_gameStorageKey.clear();
     m_overlayResolver = {};
+    m_padInputFilter = {};
     configureIoPathsFromElf(elfPath);
 
     std::ifstream file(elfPath, std::ios::binary);
@@ -1218,6 +1219,20 @@ bool PS2Runtime::setOverlayResolver(OverlayResolver resolver)
         return false;
     m_overlayResolver = std::move(resolver);
     return true;
+}
+
+bool PS2Runtime::setPadInputFilter(PadInputFilter filter)
+{
+    if (m_gameConfigurationLocked)
+        return false;
+    m_padInputFilter = std::move(filter);
+    return true;
+}
+
+void PS2Runtime::filterPadInput(ps2_pad::ReadApi api, int port, int slot, ps2_pad::Payload payload)
+{
+    if (m_padInputFilter)
+        m_padInputFilter(m_memory.rdramView(), api, port, slot, payload);
 }
 
 PS2Runtime::RecompiledFunction PS2Runtime::resolveRecompiledFunction(uint32_t address) const

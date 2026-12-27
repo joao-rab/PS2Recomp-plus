@@ -19,7 +19,7 @@ namespace ps2_stubs
         // same host input as libpad.
         constexpr int32_t kPad2StateNoLink = 0;
         constexpr int32_t kPad2StateStable = 1;
-        constexpr int32_t kPad2ReadSize = 18;          // buttons, four sticks, twelve pressures
+        constexpr int32_t kPad2ReadSize = static_cast<int32_t>(ps2_pad::kPayloadSize);
         constexpr int32_t kPad2ButtonProfileSize = 4;  // one bit per DualShock 2 input
         constexpr size_t kPad2SocketCount = 8;
         // libvib: a DualShock 2 has a small on/off motor and a large variable one.
@@ -284,7 +284,8 @@ namespace ps2_stubs
             data[19] = pressureValue(state, portState, kPadBtnR2);
         }
 
-        bool readPadPortData(int port, int slot, PS2Runtime *runtime, uint8_t *outData, uint32_t dataAddr)
+        bool readPadPortData(ps2_pad::ReadApi api, int port, int slot, PS2Runtime *runtime,
+                             uint8_t *outData, uint32_t dataAddr)
         {
             if (!outData)
             {
@@ -333,7 +334,11 @@ namespace ps2_stubs
                 }
             }
 
-            fillPadStatus(outData, state, portState);
+            uint8_t status[32];
+            fillPadStatus(status, state, portState);
+            if (runtime)
+                runtime->filterPadInput(api, port, slot, ps2_pad::Payload(status + 2u, ps2_pad::kPayloadSize));
+            std::memcpy(outData, status, sizeof(status));
 
             {
                 std::lock_guard<std::mutex> lock(g_padStateMutex);
@@ -655,7 +660,7 @@ namespace ps2_stubs
         }
 
         ps2TraceGuestRangeWrite(rdram, dataAddr, 32u, "scePadRead", ctx);
-        if (!readPadPortData(port, slot, runtime, data, dataAddr))
+        if (!readPadPortData(ps2_pad::ReadApi::Libpad, port, slot, runtime, data, dataAddr))
         {
             setReturnS32(ctx, 0);
             return;
@@ -938,7 +943,8 @@ namespace ps2_stubs
 
         // libpad2 data is libpad's status block without the two-byte header.
         uint8_t status[32]{};
-        if (!socket.open || !data || !readPadPortData(socket.port, socket.slot, runtime, status, dataAddr))
+        if (!socket.open || !data ||
+            !readPadPortData(ps2_pad::ReadApi::Libpad2, socket.port, socket.slot, runtime, status, dataAddr))
         {
             setReturnS32(ctx, 0);
             return;
