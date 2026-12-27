@@ -296,6 +296,7 @@ struct GSPresentationRequest
     uint32_t preferredDestFbp = 0;
     bool hasPreferredSource = false;
     GSScanoutPolicy scanoutPolicy = GSScanoutPolicy::BackendDefault;
+    uint64_t smode1 = 0;
 };
 
 struct PresentationFrame

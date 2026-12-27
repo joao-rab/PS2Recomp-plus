@@ -1,5 +1,7 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
+#include "gs_gif_stream.h"
+#include "gs_vulkan.h"
 #include "ps2_log.h"
 #include "runtime/ps2_memory.h"
 #include <atomic>
@@ -13,6 +15,11 @@
 namespace
 {
     static constexpr uint32_t kHostFrameWidth = 640u;
+
+    bool isEeVisibleRegister(uint8_t address)
+    {
+        return address >= 0x59u && address <= GS_REG_LABEL;
+    }
 
     GSPrimReg decodePrimRegister(uint64_t value)
     {
@@ -111,8 +118,43 @@ GS::GS()
     reset();
 }
 
+GS::~GS() = default;
+
+bool GS::startVulkanRenderer()
+{
+    std::scoped_lock lock(m_stateMutex, m_backendLifetimeMutex);
+    if (m_vulkan)
+        return true;
+    if (!m_localMemoryStorage)
+        return false;
+    m_backend->Flush();
+    m_backend->Sync(GSSyncReason::DebugReadback);
+    m_vulkan = GSVulkanBackend::create({m_localMemoryStorage, m_localMemorySize});
+    return m_vulkan != nullptr;
+}
+
+void GS::stopVulkanRenderer()
+{
+    std::scoped_lock lock(m_stateMutex, m_backendLifetimeMutex);
+    m_vulkan.reset();
+}
+
+bool GS::usesVulkanRenderer() const
+{
+    std::lock_guard lock(m_backendLifetimeMutex);
+    return m_vulkan != nullptr;
+}
+
+void GS::queueVBlank()
+{
+    std::lock_guard lock(m_stateMutex);
+    if (m_vulkan)
+        m_vulkan->queueVBlank(buildPresentationRequestUnlocked());
+}
+
 void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
 {
+    stopVulkanRenderer();
     m_localMemoryStorage = vram;
     m_localMemorySize = vramSize;
     m_privRegs = privRegs;
@@ -159,7 +201,9 @@ void GS::reset()
     m_preferredDisplaySourceFrame = {};
     m_preferredDisplayDestFbp = 0;
     m_hasPreferredDisplaySource = false;
-    if (m_backend)
+    if (m_vulkan)
+        m_vulkan->resetRegisters();
+    else if (m_backend)
     {
         m_backend->Flush();
         m_backend->Sync(GSSyncReason::Reset);
@@ -204,8 +248,13 @@ void GS::snapshotVRAM()
     if (!m_backend)
         return;
     std::vector<uint8_t> snapshot;
-    m_backend->Sync(GSSyncReason::DebugReadback);
-    m_backend->SnapshotVram(snapshot);
+    if (m_vulkan)
+        m_vulkan->snapshotVram(snapshot);
+    else
+    {
+        m_backend->Sync(GSSyncReason::DebugReadback);
+        m_backend->SnapshotVram(snapshot);
+    }
     std::lock_guard<std::mutex> lock(m_snapshotMutex);
     m_displaySnapshot.swap(snapshot);
 }
@@ -529,6 +578,7 @@ GSPresentationRequest GS::buildPresentationRequestUnlocked() const
         return request;
     request.pmode = m_privRegs->pmode;
     request.smode2 = m_privRegs->smode2;
+    request.smode1 = m_privRegs->smode1;
     request.dispfb1 = m_privRegs->dispfb1;
     request.display1 = m_privRegs->display1;
     request.dispfb2 = m_privRegs->dispfb2;
@@ -548,6 +598,8 @@ void GS::latchHostPresentationFrame()
     GSPresentationRequest request{};
     {
         std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+        if (m_vulkan)
+            return; // Vulkan frames are queued by the EE at vblank.
         if (!m_backend || !m_privRegs)
         {
             std::lock_guard<std::mutex> presentationLock(m_presentationMutex);
@@ -601,6 +653,11 @@ bool GS::copyLatchedHostPresentationFrame(std::vector<uint8_t> &outPixels,
                                           uint32_t *outSourceFbp,
                                           bool *outUsedPreferred) const
 {
+    {
+        std::lock_guard backendLock(m_backendLifetimeMutex);
+        if (m_vulkan)
+            return m_vulkan->copyFrame(outPixels, outWidth, outHeight, outDisplayFbp, outSourceFbp, outUsedPreferred);
+    }
     std::lock_guard<std::mutex> lock(m_presentationMutex);
     if (!m_hasHostPresentationFrame || m_hostPresentationFrame.empty())
     {
@@ -662,6 +719,15 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
     if (!data || sizeBytes < 16 || !m_backend)
         return;
+
+    if (m_vulkan)
+    {
+        const std::span<const uint8_t> packet(data, sizeBytes);
+        m_vulkan->submitGif(packet);
+        gs_gif::visitRegisters(packet, [this](uint8_t reg, uint64_t value)
+                              { if (isEeVisibleRegister(reg)) writeRegisterUnlocked(reg, value); });
+        return;
+    }
 
     if (tryProcessNativeImageUploadPacket(data, sizeBytes))
         return;
@@ -764,6 +830,12 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
 
     if (!validatePackedGifPacket(data, sizeBytes))
         return false;
+    if (m_vulkan)
+    {
+        processGIFPacket(data, sizeBytes);
+        ++m_nativePackedGIFPacketCount;
+        return true;
+    }
 
     const bool processed = visitPackedGifPacket(data, sizeBytes, [&](const PackedGifPacketTag &tag)
                                                 {
@@ -804,6 +876,34 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
                            uint32_t sizeBytes)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_vulkan && data && sizeBytes)
+    {
+        std::vector<uint8_t> packet;
+        const auto appendQword = [&](uint64_t lo, uint64_t hi)
+        {
+            const uint64_t qword[] = {lo, hi};
+            const auto *bytes = reinterpret_cast<const uint8_t *>(qword);
+            packet.insert(packet.end(), bytes, bytes + sizeof(qword));
+        };
+        appendQword(4u | (1ull << 60u), 0xEu);
+        appendQword(bitbltbuf, GS_REG_BITBLTBUF);
+        appendQword(trxpos, GS_REG_TRXPOS);
+        appendQword(trxreg, GS_REG_TRXREG);
+        appendQword(trxdir, GS_REG_TRXDIR);
+        for (uint32_t at = 0; at < sizeBytes;)
+        {
+            const uint32_t chunk = std::min(sizeBytes - at, 0x7FFFu * 16u);
+            const uint32_t qwords = (chunk + 15u) / 16u;
+            const bool last = at + chunk == sizeBytes;
+            appendQword(qwords | (last ? 0x8000u : 0u) | (2ull << 58u), 0u);
+            packet.insert(packet.end(), data + at, data + at + chunk);
+            packet.resize((packet.size() + 15u) & ~size_t(15u));
+            at += chunk;
+        }
+        m_vulkan->submitGif(packet);
+        ++m_nativeImageUploadCount;
+        return;
+    }
     uploadImageNativeUnlocked(bitbltbuf, trxpos, trxreg, trxdir, data, sizeBytes);
 }
 
@@ -1082,6 +1182,12 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
 void GS::writeRegister(uint8_t regAddr, uint64_t value)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_vulkan)
+    {
+        m_vulkan->writeRegister(regAddr, value);
+        if (!isEeVisibleRegister(regAddr))
+            return;
+    }
     writeRegisterUnlocked(regAddr, value);
 }
 
@@ -1496,7 +1602,9 @@ void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
     }
     case GS_REG_FINISH:
     {
-        if (m_backend)
+        if (m_vulkan)
+            m_vulkan->finish();
+        else if (m_backend)
         {
             m_backend->Flush();
             m_backend->Sync(GSSyncReason::Finish);
@@ -1637,18 +1745,26 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
 bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    // The Vulkan path receives the actual clear commands through GIF.
+    if (m_vulkan)
+        return false;
     return m_backend && m_backend->ClearFramebuffer(m_ctx[(contextIndex != 0u) ? 1 : 0], rgba);
 }
 
 bool GS::clearActiveFramebuffer(uint32_t rgba)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    // The Vulkan path receives the actual clear commands through GIF.
+    if (m_vulkan)
+        return false;
     return m_backend && m_backend->ClearFramebuffer(activeContext(), rgba);
 }
 
 uint32_t GS::consumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_vulkan)
+        return m_vulkan->readFifo(dst, maxBytes);
     return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
 }
 
@@ -1684,13 +1800,17 @@ void GS::setRasterBackend(std::unique_ptr<GSRasterBackend> backend)
 uint32_t GS::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y) const
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_vulkan)
+        return m_vulkan->readPixel(psm, base, bw, x, y);
     return m_backend ? m_backend->ReadVram(psm, base, bw, x, y) : 0u;
 }
 
 void GS::WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
-    if (m_backend)
+    if (m_vulkan)
+        m_vulkan->writePixel(psm, base, bw, x, y, value);
+    else if (m_backend)
         m_backend->WriteVram(psm, base, bw, x, y, value);
 }
 

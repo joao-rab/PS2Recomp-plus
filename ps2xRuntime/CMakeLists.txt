@@ -16,6 +16,7 @@ option(PS2X_ENABLE_IOP_RPC_TRACE "Log unhandled IOP/SIF RPC trace suggestions" O
 option(PS2X_STRICT_RETURN_DIAGNOSTICS "Route generated JR $ra returns through runtime branch diagnostics" OFF)
 option(PS2X_SHOW_WINDOWS_CONSOLE "Show a console window for ps2EntryRunner on Windows release builds" ON)
 option(PS2X_ENABLE_DEBUG_UI "Build the desktop runtime debug UI" ON)
+option(PS2X_ENABLE_VULKAN_GS "Build the optional paraLLEl-GS backend on desktop" ON)
 option(PS2X_ENABLE_VU_JIT "Build the experimental x86-64 AVX2 VU recompiler where supported" ON)
 
 if(PS2X_ENABLE_SCCACHE)
@@ -385,6 +386,7 @@ add_library(ps2_runtime STATIC
     src/lib/gs/ps2_gs_memory.cpp
     src/lib/gs/gs_frontend.cpp
     src/lib/gs/gs_cpu_backend.cpp
+    src/lib/gs/gs_vulkan.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
     src/lib/ps2_ipu.cpp
@@ -399,6 +401,21 @@ add_library(ps2_runtime STATIC
     src/lib/vu/ps2_vu1_jit.cpp
     src/lib/games_database.cpp
 )
+
+if(PS2X_ENABLE_VULKAN_GS AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
+   (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    if(CMAKE_VERSION VERSION_LESS "3.22.1")
+        message(STATUS "Vulkan GS disabled: the bundled Vulkan headers require CMake 3.22.1")
+    else()
+        enable_language(C)
+        set(PARALLEL_GS_STANDALONE ON CACHE BOOL "" FORCE)
+        set(GRANITE_INSTALL_TARGETS OFF CACHE BOOL "" FORCE)
+        set(GRANITE_VULKAN_DXGI_INTEROP OFF CACHE BOOL "" FORCE)
+        add_subdirectory(third_party/parallel-gs parallel-gs EXCLUDE_FROM_ALL)
+        target_link_libraries(ps2_runtime PRIVATE parallel-gs)
+        target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_VULKAN_GS=1)
+    endif()
+endif()
 
 if(PS2X_ENABLE_VU_JIT)
     target_compile_definitions(ps2_runtime PRIVATE PS2X_ENABLE_VU_JIT=1)

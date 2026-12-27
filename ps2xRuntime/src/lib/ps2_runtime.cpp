@@ -2592,8 +2592,14 @@ void PS2Runtime::run()
 
     std::atomic<bool> gameThreadFinished{false};
 
-    // Rasterize on a GS thread so the EE keeps running while primitives are drawn; PS2X_GS_ASYNC=0 keeps
-    // drawing on the game thread.
+    const char *renderer = std::getenv("PS2X_GS");
+    const bool wantsVulkan = renderer && std::strcmp(renderer, "vulkan") == 0;
+    const bool usingVulkan = wantsVulkan && m_gs.startVulkanRenderer();
+    if (wantsVulkan && !usingVulkan)
+        std::cerr << "[vulkan-gs] backend unavailable, using the CPU rasterizer" << std::endl;
+
+    // The CPU backend can rasterize asynchronously unless PS2X_GS_ASYNC=0.
+    if (!usingVulkan)
     {
         const char *asyncSetting = std::getenv("PS2X_GS_ASYNC");
         if (!asyncSetting || asyncSetting[0] != '0')
@@ -2706,6 +2712,7 @@ void PS2Runtime::run()
         m_debugUiShutdownCallback(*this, m_debugUiUserData);
         m_debugUiInitialized = false;
     }
+    m_gs.stopVulkanRenderer();
     UnloadTexture(frameTex);
     CloseWindow();
 

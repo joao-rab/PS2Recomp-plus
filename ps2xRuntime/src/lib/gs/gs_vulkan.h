@@ -1,0 +1,34 @@
+#pragma once
+
+#include "runtime/gs/gs_types.h"
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+class GSVulkanBackend
+{
+public:
+    static std::unique_ptr<GSVulkanBackend> create(std::span<const uint8_t> vram);
+    ~GSVulkanBackend();
+
+    void submitGif(std::span<const uint8_t> bytes);
+    void writeRegister(uint8_t address, uint64_t value);
+    void queueVBlank(const GSPresentationRequest &request);
+    void finish();
+    void resetRegisters();
+
+    uint32_t readFifo(uint8_t *destination, uint32_t size);
+    void snapshotVram(std::vector<uint8_t> &out);
+    uint32_t readPixel(uint32_t psm, uint32_t base, uint32_t width, uint32_t x, uint32_t y);
+    void writePixel(uint32_t psm, uint32_t base, uint32_t width, uint32_t x, uint32_t y, uint32_t value);
+
+    bool copyFrame(std::vector<uint8_t> &out, uint32_t &width, uint32_t &height,
+                   uint32_t *displayPage, uint32_t *sourcePage, bool *usedBlitSource) const;
+
+private:
+    struct Impl;
+    explicit GSVulkanBackend(std::unique_ptr<Impl> impl);
+    std::unique_ptr<Impl> m_impl;
+};

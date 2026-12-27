@@ -10,6 +10,8 @@
 
 #include "runtime/gs/gs_backend.h"
 
+class GSVulkanBackend;
+
 struct GSDebugSnapshot
 {
     GSContext ctx[2]{};
@@ -100,11 +102,17 @@ class GS
 {
 public:
     GS();
-    ~GS() = default;
+    ~GS();
 
     void init(uint8_t *vram, uint32_t vramSize, struct GSRegisters *privRegs = nullptr);
     void reset();
     void setRasterBackend(std::unique_ptr<GSRasterBackend> backend);
+
+    // Select Vulkan before starting the EE. The CPU rasterizer remains available if initialization fails.
+    bool startVulkanRenderer();
+    void stopVulkanRenderer();
+    [[nodiscard]] bool usesVulkanRenderer() const;
+    void queueVBlank();
     void setScanoutPolicy(GSScanoutPolicy policy);
     [[nodiscard]] GSScanoutPolicy scanoutPolicy() const;
 
@@ -245,6 +253,7 @@ private:
     bool m_debugHistoryPaused = true;
 
     std::unique_ptr<GSRasterBackend> m_backend;
+    std::unique_ptr<GSVulkanBackend> m_vulkan;
 };
 
 #endif
