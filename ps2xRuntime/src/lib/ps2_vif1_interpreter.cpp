@@ -1,5 +1,6 @@
 // Based on Blackline Interactive implementation
 #include "runtime/ps2_memory.h"
+#include "vif_unpack_fast.h"
 #include <algorithm>
 #include <cstring>
 
@@ -572,7 +573,10 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 
             const bool zeroExtend = (imm & 0x4000u) != 0u;
 
-            if (m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
+            const bool fast = m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes && !maskEnable &&
+                              (vif1_regs.mode & 3u) == 0u && cl >= wl && PS2_VU1_DATA_SIZE >= 0x4000u &&
+                              ps2x::vif::unpackFast(m_vu1Data, data + pos, vuAddr, writeVectorCount, cl, wl, vn, vl, zeroExtend);
+            if (!fast && m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
             {
                 const uint8_t *srcBase = data + pos;
                 uint32_t srcIndex = 0u;
