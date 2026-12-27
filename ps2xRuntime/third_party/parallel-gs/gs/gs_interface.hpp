@@ -323,6 +323,7 @@ struct TextureWatch
 	                        uint32_t w, uint32_t h) = 0;
 	virtual void gpu_write(const PageRect &rect) = 0;   // the renderer draws there: the host copy is stale
 	virtual void clut_load(uint64_t tex0, uint64_t texclut) = 0;
+	virtual void invalidate_clut() {}
 	// The alpha of the texture with the palette loaded now, or null if that is not known.
 	virtual std::shared_ptr<const TextureOpacity> opacity(uint64_t tex0, const Vulkan::Image *replacement) = 0;
 };

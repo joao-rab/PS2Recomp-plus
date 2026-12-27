@@ -736,8 +736,6 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
 		flush_pending_transfer(true);
 	}
 
-	if (watch) watch->clut_load(ctx.tex0.bits, registers.texclut.bits);
-
 	PageRectCLUT page = {};
 	uint32_t palette_width, palette_height;
 
@@ -798,6 +796,15 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
 	palette_desc.csm2_x_scale = 1.0f;
 
 	rewrite_forwarded_clut_upload(ctx, palette_desc, palette_width, palette_height);
+	if (watch)
+	{
+		if (palette_desc.tex0.desc.CBP != desc.CBP || palette_desc.tex0.desc.CSM != desc.CSM ||
+		    palette_desc.texclut.bits != registers.texclut.bits || palette_desc.csm2_x_scale != 1.0f ||
+		    palette_desc.csm2_x_bias || palette_desc.csm1_mask)
+			watch->invalidate_clut();
+		else
+			watch->clut_load(ctx.tex0.bits, registers.texclut.bits);
+	}
 
 	uint32_t x_offset = desc.CSM == TEX0Bits::CSM_LAYOUT_LINE ? palette_desc.texclut.desc.COU * TEX0Bits::COU_SCALE : 0;
 	uint32_t y_offset = desc.CSM == TEX0Bits::CSM_LAYOUT_LINE ? palette_desc.texclut.desc.COV : 0;
@@ -3462,10 +3469,10 @@ void GSInterface::init_transfer()
 	}
 	else if (XDIR == HOST_TO_LOCAL)
 	{
-		transfer_state.required_qwords =
-				(transfer_state.copy.trxreg.desc.RRW *
-				transfer_state.copy.trxreg.desc.RRH *
-				get_bits_per_pixel(transfer_state.copy.bitbltbuf.desc.DPSM)) / 64;
+		const uint32_t transfer_bits = transfer_state.copy.trxreg.desc.RRW *
+		                               transfer_state.copy.trxreg.desc.RRH *
+		                               get_bits_per_pixel(transfer_state.copy.bitbltbuf.desc.DPSM);
+		transfer_state.required_qwords = (transfer_bits + 63u) / 64u;
 
 		transfer_state.host_to_local_active = transfer_state.required_qwords != 0;
 		transfer_state.copy.needs_shadow_vram = false;
