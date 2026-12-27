@@ -263,6 +263,10 @@ public:
 	                           VkImage image, bool force_no_dedicated, DeviceAllocation *alloc, ExternalHandle *external);
 
 	void garbage_collect();
+	// Gives blocks back to the driver once they stayed free for that many calls.
+	void trim_idle_blocks(uint32_t max_idle);
+	// Memory taken from the driver and how much of it is free blocks, device local heaps only.
+	void get_device_local_usage(uint64_t &total, uint64_t &idle) const;
 	void *map_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags, VkDeviceSize offset, VkDeviceSize length);
 	void unmap_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags, VkDeviceSize offset, VkDeviceSize length);
 
@@ -287,6 +291,7 @@ private:
 		uint32_t size;
 		uint32_t type;
 		AllocationMode mode;
+		uint32_t idle; // trims it has been free for
 	};
 
 	struct Heap

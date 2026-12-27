@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <memory>
+#include <vector>
 #include "page_tracker.hpp"
 #include "gs_renderer.hpp"
 #include "gs_registers.hpp"
@@ -230,6 +232,13 @@ struct Hacks
 	bool replaced_per_sample = true;
 
 
+	bool disable_fog = false;
+	// Display pages known to have a separately captured source (page + 1; zero means unused).
+	uint32_t single_sample_display_pages[2] = {};
+	bool disable_opacity_proof = false;
+	bool prefer_wave32 = false;
+	int coarse_tile_bias = 0;
+
 	// Disables FIFO readbacks if sync is required and replace them with all zero bytes.
 	// Will mostly likely cause wrong/glitched results,
 	// but may work around otherwise unusable performance on low-power devices or
@@ -264,6 +273,60 @@ public:
 	virtual bool on_label(uint64_t payload) = 0;
 };
 
+// The lowest and highest alpha in each cell of a texture. Most of the game's textures are sheets where
+// solid parts sit next to cut out ones.
+struct TextureOpacity
+{
+	uint32_t cols = 0, rows = 0;
+	std::vector<uint8_t> lo, hi;
+
+	// How many cells of a rectangle may hold an alpha of 0 or 1, and how many are not 1.0 all over: running sums,
+	// so a question costs the same whatever the size of the rectangle.
+	std::vector<uint16_t> thin, uneven;
+
+	void sum()
+	{
+		thin.assign(size_t(cols + 1) * (rows + 1), 0);
+		uneven = thin;
+		for (uint32_t y = 0; y < rows; y++)
+		{
+			for (uint32_t x = 0; x < cols; x++)
+			{
+				const size_t cell = size_t(y) * cols + x, at = size_t(y + 1) * (cols + 1) + x + 1, up = at - (cols + 1);
+				thin[at] = uint16_t((lo[cell] < 2) + thin[at - 1] + thin[up] - thin[up - 1]);
+				uneven[at] = uint16_t((lo[cell] != 128 || hi[cell] != 128) + uneven[at - 1] + uneven[up] - uneven[up - 1]);
+			}
+		}
+	}
+
+	// Inclusive cells, which may run past the end once and wrap.
+	uint32_t count(const std::vector<uint16_t> &t, uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1) const
+	{
+		if (x1 >= cols)
+			return count(t, x0, cols - 1, y0, y1) + count(t, 0, x1 - cols, y0, y1);
+		if (y1 >= rows)
+			return count(t, x0, x1, y0, rows - 1) + count(t, x0, x1, 0, y1 - rows);
+		const size_t w = cols + 1;
+		return uint16_t(t[(y1 + 1) * w + x1 + 1] - t[y0 * w + x1 + 1] - t[(y1 + 1) * w + x0] + t[y0 * w + x0]);
+	}
+};
+
+// Lets the host follow what reaches VRAM, to name textures the way PCSX2 does without reading the GPU back.
+struct TextureWatch
+{
+	virtual ~TextureWatch() = default;
+	// A complete host->local transfer: the data as sent, and the rectangle it fills.
+	virtual void upload(const void *data, uint32_t dbp, uint32_t dbw, uint32_t dpsm,
+	                    uint32_t x, uint32_t y, uint32_t w, uint32_t h) = 0;
+	virtual void local_copy(uint32_t sbp, uint32_t sbw, uint32_t spsm, uint32_t sx, uint32_t sy,
+	                        uint32_t dbp, uint32_t dbw, uint32_t dpsm, uint32_t dx, uint32_t dy,
+	                        uint32_t w, uint32_t h) = 0;
+	virtual void gpu_write(const PageRect &rect) = 0;   // the renderer draws there: the host copy is stale
+	virtual void clut_load(uint64_t tex0, uint64_t texclut) = 0;
+	// The alpha of the texture with the palette loaded now, or null if that is not known.
+	virtual std::shared_ptr<const TextureOpacity> opacity(uint64_t tex0, const Vulkan::Image *replacement) = 0;
+};
+
 class GSInterface final
 {
 public:
@@ -280,6 +343,8 @@ public:
 	// Optional interface if application wants to listen for these IRQ related events.
 	void set_signal_interface(SignalInterface *iface);
 	void set_texture_replacement_interface(TextureReplacementInterface *iface) { renderer.set_texture_replacement_interface(iface); }   // [texreplace]
+
+	void set_texture_watch(TextureWatch *w) { watch = w; }
 
 	// GIF payload format.
 	void gif_transfer(uint32_t path, const void *data, size_t size);
@@ -304,6 +369,7 @@ public:
 	void flush();
 
 	void clobber_register_state();
+	void restore_register_state(const RegisterState &state);   // save states: VRAM first, then this
 
 	RegisterState &get_register_state();
 	const RegisterState &get_register_state() const;
@@ -319,10 +385,15 @@ public:
 
 	FlushStats consume_flush_stats();
 	double get_accumulated_timestamps(TimestampType type) const;
+	void measure_instances(bool on) { renderer.measure_instances = on; }   // see dispatch_shading_measured
+	std::vector<std::string> take_measured_instances() { return std::move(renderer.measured_instances); }
+	VkDeviceSize get_image_pool_size() const { return renderer.get_image_pool_size(); }
 
-	void read_transfer_fifo(void *data, uint32_t num_128b_words);
+	uint32_t read_transfer_fifo(void *data, uint32_t num_128b_words);
 
 private:
+	TextureWatch *watch = nullptr;
+
 	friend class PageTracker;
 	void flush(PageTrackerFlushFlags flags, FlushReason reason);
 	void sync_host_vram_page(uint32_t page_index, uint32_t block_mask);
@@ -331,6 +402,8 @@ private:
 	void invalidate_texture_hash(Util::Hash hash, bool clut);
 	void forget_in_render_pass_memoization();
 	void recycle_image_handle(Vulkan::ImageHandle image);
+	bool triangle_is_opaque(const VertexPosition *pos, const VertexAttribute *attr) const;
+	bool target_is_single_rate(uint32_t fbp) const;
 	void flush_render_pass(FlushReason reason);
 	uint64_t query_timeline();
 
@@ -548,6 +621,18 @@ private:
 	struct StateTracker
 	{
 		PrimitiveTemplate prim_template = {};
+		// 3D geometry the game draws with the alpha test on, though nothing in it can fail the test.
+		struct
+		{
+			bool possible = false;      // the alpha of the vertices decides
+			bool vertex_only = false;   // no texture alpha in the result
+			bool texture_only = false;  // no vertex alpha in the result
+			bool needs_one = false;     // blending is on: only an alpha of exactly 1.0 replaces the pixel
+			std::shared_ptr<const TextureOpacity> texture;
+			uint32_t width = 0, height = 0;
+			bool clamp_s = false, clamp_t = false, fixed_uv = false;
+			uint32_t test = 0, ref = 0;
+		} opaque_rule;
 		StateDirtyFlags dirty_flags = STATE_DIRTY_ALL_BITS;
 		bool degenerate_draw = false;
 

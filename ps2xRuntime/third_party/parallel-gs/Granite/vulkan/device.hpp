@@ -466,6 +466,8 @@ public:
 	}
 
 	void get_memory_budget(HeapBudget *budget);
+	void trim_idle_memory(uint32_t max_idle);
+	void get_device_local_usage(uint64_t &total, uint64_t &idle);
 
 	const Sampler &get_stock_sampler(StockSampler sampler) const;
 

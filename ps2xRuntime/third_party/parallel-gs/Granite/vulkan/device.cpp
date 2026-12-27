@@ -3891,6 +3891,18 @@ void Device::get_memory_budget(HeapBudget *budget)
 	managers.memory.get_memory_budget(budget);
 }
 
+void Device::trim_idle_memory(uint32_t max_idle)
+{
+	LOCK_MEMORY();
+	managers.memory.trim_idle_blocks(max_idle);
+}
+
+void Device::get_device_local_usage(uint64_t &total, uint64_t &idle)
+{
+	LOCK_MEMORY();
+	managers.memory.get_device_local_usage(total, idle);
+}
+
 ImageHandle Device::create_image(const ImageCreateInfo &create_info, const ImageInitialData *initial)
 {
 	if (initial)

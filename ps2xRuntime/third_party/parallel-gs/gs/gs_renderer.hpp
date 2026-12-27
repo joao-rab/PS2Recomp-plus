@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: LGPL-3.0+
 
 #pragma once
+#include <string>
 #include <unordered_set>
 
 #include "gs_registers.hpp"
@@ -177,7 +178,9 @@ class TextureReplacementInterface
 {
 public:
 	virtual ~TextureReplacementInterface() = default;
-	virtual Vulkan::ImageHandle replace(const TextureDescriptor &desc, uint64_t live_tex0, uint64_t live_texclut, Vulkan::Device &device) = 0;   // live_*: raw TEX0/TEXCLUT at the miss (the descriptor zeroes CBP/CPSM/CSA)
+	// live_texa/live_clamp added; the returned image must already be in READ_ONLY_OPTIMAL.
+	virtual Vulkan::ImageHandle replace(const TextureDescriptor &desc, uint64_t live_tex0, uint64_t live_texclut,
+	                                    uint64_t live_texa, uint64_t live_clamp, Vulkan::Device &device) = 0;   // live_*: raw TEX0/TEXCLUT at the miss (the descriptor zeroes CBP/CPSM/CSA)
 };
 
 struct TextureInfo
@@ -260,7 +263,8 @@ class GSRenderer
 {
 public:
 	void set_texture_replacement_interface(TextureReplacementInterface *iface) { replacement_iface = iface; }
-	void set_texture_replacement_source(uint64_t tex0, uint64_t texclut) { replacement_tex0 = tex0; replacement_texclut = texclut; }
+	void set_texture_replacement_source(uint64_t tex0, uint64_t texclut, uint64_t texa, uint64_t clamp)
+	{ replacement_tex0 = tex0; replacement_texclut = texclut; replacement_texa = texa; replacement_clamp = clamp; }
 	// A host image covers the WHOLE PS2 texture at its own resolution (never the cached crop): the sampling setup must
 	// normalise by the PS2 size with no rect offset. Pointers stay valid: the host keeps its images alive.
 	bool is_replaced_image(const Vulkan::Image *img) const { return replaced_images.count(img) != 0; }   // [texreplace]
@@ -314,6 +318,10 @@ public:
 
 	// Submit to GPU and signal when done.
 	void flush_submit(uint64_t timeline);
+	VkDeviceSize get_image_pool_size() const { return total_image_slab_size + exact_image_pool_size; }
+	bool prefer_wave32 = false;
+	bool measure_instances = false;                // time each render pass instance of this frame
+	std::vector<std::string> measured_instances;   // and what came out
 	bool frame_boundary_flush = false;   // [gcframe] set by GSInterface::flush()
 
 	// Wait until timeline reaches value. After waiting, it may be safe to read from host VRAM.
@@ -471,7 +479,7 @@ private:
 
 	void upload_texture(const TextureUpload &upload);
 	TextureReplacementInterface *replacement_iface = nullptr;
-	uint64_t replacement_tex0 = 0, replacement_texclut = 0;
+	uint64_t replacement_tex0 = 0, replacement_texclut = 0, replacement_texa = 0, replacement_clamp = 0;
 	std::unordered_set<const Vulkan::Image *> replaced_images;
 	void bind_textures(Vulkan::CommandBuffer &cmd, const RenderPass &rp);
 
@@ -488,6 +496,8 @@ private:
 	void dispatch_single_sample_heuristic(Vulkan::CommandBuffer &cmd, const RenderPass &rp);
 	void dispatch_texture_analysis(Vulkan::CommandBuffer &cmd, const RenderPass &rp);
 	void dispatch_shading(Vulkan::CommandBuffer &cmd, const RenderPass &rp, uint32_t instance,
+	                      uint32_t base_primitive, uint32_t num_primitives);
+	void dispatch_shading_measured(Vulkan::CommandBuffer &cmd, const RenderPass &rp, uint32_t instance,
 	                      uint32_t base_primitive, uint32_t num_primitives);
 
 	void dispatch_shading_commands(Vulkan::CommandBuffer &cmd,
@@ -548,6 +558,7 @@ private:
 		TimestampType type;
 		Vulkan::QueryPoolHandle ts_start;
 		Vulkan::QueryPoolHandle ts_end;
+		std::string label;   // set for a measured instance: reported on its own
 	};
 	std::vector<Timestamp> timestamps;
 	void log_timestamps();
@@ -581,6 +592,16 @@ private:
 	std::vector<Vulkan::ImageHandle> super_sampled_recycled_image_pool[11][11];
 	void move_image_handles_to_slab();
 	Vulkan::ImageHandle pull_image_handle_from_slab(uint32_t width, uint32_t height, uint32_t levels, uint32_t samples);
+	// Images of any other size (mostly the super-sampled copies of the screen the effects read), by exact size.
+	struct ExactImage { Vulkan::ImageHandle image; uint32_t frame; };
+	std::vector<ExactImage> exact_image_pool;
+	VkDeviceSize exact_image_pool_size = 0;
+	uint32_t frame_count = 0;
+	void end_of_frame_trim();
+	Vulkan::ImageHandle circuit_images[2];
+	Vulkan::ImageHandle pull_circuit_image(Vulkan::CommandBuffer &cmd, uint32_t index, const Vulkan::ImageCreateInfo &info);
+	VkDeviceSize vram_buffer_size(uint32_t samples) const;
+	void resize_vram(uint32_t samples);
 	VkDeviceSize total_image_slab_size = 0;
 	VkDeviceSize max_image_slab_size = 0;
 	VkDeviceSize max_allocated_image_memory_per_flush = 0;

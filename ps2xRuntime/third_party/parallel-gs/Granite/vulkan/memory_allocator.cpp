@@ -305,9 +305,9 @@ Allocator::Allocator(Util::ObjectPool<MiniHeap> &object_pool)
 		get_class_allocator(MemoryClass::Large, mode).set_sub_block_size(
 			128 * Util::LegionAllocator::NumSubBlocks *
 			Util::LegionAllocator::NumSubBlocks);
-		// 2M chunk
+		// 512k chunk, 16 MiB blocks (was 2M and 64): every kind of memory keeps its own half empty block.
 		get_class_allocator(MemoryClass::Huge, mode).set_sub_block_size(
-			64 * Util::LegionAllocator::NumSubBlocks * Util::LegionAllocator::NumSubBlocks *
+			16 * Util::LegionAllocator::NumSubBlocks * Util::LegionAllocator::NumSubBlocks *
 			Util::LegionAllocator::NumSubBlocks);
 	}
 }
@@ -459,7 +459,7 @@ void DeviceAllocator::internal_free(uint32_t size, uint32_t memory_type, Allocat
 
 	VK_ASSERT(mode != AllocationMode::Count);
 
-	heap.blocks.push_back({ memory, size, memory_type, mode });
+	heap.blocks.push_back({ memory, size, memory_type, mode, 0 });
 	if (memory_heap_is_budget_critical[mem_props.memoryTypes[memory_type].heapIndex])
 		heap.garbage_collect(device);
 }
@@ -475,6 +475,38 @@ void DeviceAllocator::garbage_collect()
 {
 	for (auto &heap : heaps)
 		heap.garbage_collect(device);
+}
+
+void DeviceAllocator::trim_idle_blocks(uint32_t max_idle)
+{
+	for (auto &heap : heaps)
+	{
+		for (size_t i = 0; i < heap.blocks.size();)
+		{
+			auto &block = heap.blocks[i];
+			if (++block.idle > max_idle)
+			{
+				table->vkFreeMemory(device->get_device(), block.memory, nullptr);
+				heap.size -= block.size;
+				heap.blocks.erase(heap.blocks.begin() + i);
+			}
+			else
+				i++;
+		}
+	}
+}
+
+void DeviceAllocator::get_device_local_usage(uint64_t &total, uint64_t &idle) const
+{
+	total = idle = 0;
+	for (size_t i = 0; i < heaps.size(); i++)
+	{
+		if ((mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) == 0)
+			continue;
+		total += heaps[i].size;
+		for (auto &block : heaps[i].blocks)
+			idle += block.size;
+	}
 }
 
 void *DeviceAllocator::map_memory(const DeviceAllocation &alloc, MemoryAccessFlags flags,
@@ -869,7 +901,11 @@ bool DescriptorBufferAllocator::init(Vulkan::Device *device_)
 	BufferCreateInfo info = {};
 
 	// Aim for a global heap of about 1M descriptors. Should be enough to avoid exhaustion.
-	max_range = std::min<VkDeviceSize>(max_range, 1024ull * 1024ull * max_descriptor_size);
+	// 256K are plenty here and take a quarter of the memory; a large driver reserved range keeps the 1M.
+	VkDeviceSize wanted_range = 256ull * 1024ull * max_descriptor_size;
+	if (heap && VkDeviceSize(heap_props.minResourceHeapReservedRange) * 8 > wanted_range)
+		wanted_range *= 4;
+	max_range = std::min<VkDeviceSize>(max_range, wanted_range);
 
 	auto max_sub_blocks = max_range / sub_block_size;
 	auto max_sub_blocks_log2 = Util::floor_log2(max_sub_blocks);

@@ -37,7 +37,8 @@ static constexpr uint32_t MinimumRenderPassForFlush = 1024;
 static constexpr VkDeviceSize MaximumAllocatedScratchMemory = 100 * 1000 * 1000;
 static constexpr uint32_t MaxPendingPaletteUploads = 4096;
 static constexpr uint32_t MaxPendingCopies = 16 * 1024;
-static constexpr uint32_t MaxPendingCopyThreads = 4 * 1024 * 1024; // 22 bits.
+static constexpr uint32_t MaxPendingCopyThreads = 1024 * 1024; // flushed from here on (was 4M)
+static constexpr uint32_t MaxCopyPayloads = 2 * 1024 * 1024;   // room for the last copy: the PS2 holds 1M words
 static constexpr uint32_t MaxPendingCopiesWithoutFlush = 1023; // 10 bits. Reserve highest value for unlinked node.
 
 // Pink-ish. Intended to look good in RenderDoc's default light theme.
@@ -320,11 +321,12 @@ void GSRenderer::invalidate_super_sampling_state(
 	if (!device || !buffers.gpu)
 		return;
 
+	flush_submit(0);
+	resize_vram(1u << (sampling_rate_x_log2 + sampling_rate_y_log2));
+
 	VkDeviceSize clear_size = buffers.gpu->get_create_info().size - vram_size;
 	if (!clear_size)
 		return;
-
-	flush_submit(0);
 
 	// Clear reference values and all super sample memory to 0.
 	auto cmd = device->request_command_buffer();
@@ -341,6 +343,45 @@ void GSRenderer::invalidate_super_sampling_state(
 
 	flush_slab_cache();
 	device->wait_idle();
+}
+
+// One copy of VRAM for single-rate, one reference copy and one per sample, then a shadow of all that.
+VkDeviceSize GSRenderer::vram_buffer_size(uint32_t samples) const
+{
+	return VkDeviceSize(vram_size) * (samples > 1 ? 2 + samples : 1) * 2;
+}
+
+// Only what the current rate needs is kept: 144 MiB at 16 samples, 8 at one.
+// The queues are flushed by the caller. A shared (UMA) buffer is mapped by others, so it stays at the largest size.
+void GSRenderer::resize_vram(uint32_t samples)
+{
+	const VkDeviceSize size = vram_buffer_size(samples);
+	if (buffers.gpu == buffers.cpu || buffers.gpu->get_create_info().size == size)
+		return;
+
+	const bool could_super_sample = can_potentially_super_sample();
+	auto info = buffers.gpu->get_create_info();
+	info.size = size;
+	info.misc |= Vulkan::BUFFER_MISC_ZERO_INITIALIZE_BIT;
+	auto resized = device->create_buffer(info);
+	device->set_name(*resized, "vram-gpu");
+
+	auto cmd = device->request_command_buffer();
+	cmd->barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
+	cmd->copy_buffer(*resized, 0, *buffers.gpu, 0, vram_size);
+	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+	device->submit(cmd);
+	device->wait_idle();
+	buffers.gpu = std::move(resized);
+
+	// The shaders are specialised on it: build the other set in the background.
+	if (could_super_sample != can_potentially_super_sample())
+	{
+		drain_compilation_tasks();
+		kick_compilation_tasks();
+	}
 }
 
 SuperSampling GSRenderer::get_max_supported_super_sampling() const
@@ -366,16 +407,10 @@ void GSRenderer::init_vram(const GSOptions &options)
 
 	// One copy of VRAM for single-rate, one reference copy of VRAM, and up to 16 sample references.
 	// About 78 MB. This isn't too bad.
-	if (options.dynamic_super_sampling)
-		info.size = vram_size * (1 + 1 + int(get_max_supported_super_sampling()));
-	else if (options.super_sampling != SuperSampling::X1)
-		info.size = vram_size * (1 + 1 + int(options.super_sampling));
-	else
-		info.size = vram_size;
-
-	// Need a shadow copy of VRAM for various difficult feedback hazards.
+	// The other half is a shadow copy of VRAM for various difficult feedback hazards.
 	// Simpler to reuse the same buffer.
-	info.size *= 2;
+	// sized for the current rate; resize_vram() follows the changes.
+	info.size = vram_buffer_size(uint32_t(std::min<int>(int(options.super_sampling), int(get_max_supported_super_sampling()))));
 
 	// Ideally we just have one big memory pool.
 	// On iGPU there should be no need to copy memory around.
@@ -387,14 +422,21 @@ void GSRenderer::init_vram(const GSOptions &options)
 	if (!device->map_host_buffer(*buffers.gpu, 0))
 	{
 		info.domain = Vulkan::BufferDomain::CachedHost;
+		info.size = vram_size; // was set after the allocation: 140 MiB of RAM nobody read
 		buffers.cpu = device->create_buffer(info);
-		info.size = vram_size;
 		device->set_name(*buffers.cpu, "vram-cpu");
 		LOGI("Discrete GPU detected. Opting in for PCI-e copies to keep CPU/GPU in sync.\n");
 	}
 	else
 	{
 		LOGI("UMA-style device detected. Avoiding redundant readback copies.\n");
+		if (options.dynamic_super_sampling)
+		{
+			info.size = vram_buffer_size(uint32_t(get_max_supported_super_sampling()));
+			buffers.gpu = device->create_buffer(info);
+			device->set_name(*buffers.gpu, "vram-gpu");
+			device->map_host_buffer(*buffers.gpu, 0);
+		}
 		buffers.cpu = buffers.gpu;
 	}
 
@@ -410,7 +452,7 @@ void GSRenderer::init_vram(const GSOptions &options)
 	info.size = PGS_LINKED_VRAM_COPY_WRITE_LIST_OFFSET + vram_size + vram_size / 32;
 	buffers.vram_copy_atomics = device->create_buffer(info);
 	device->set_name(*buffers.vram_copy_atomics, "vram-copy-atomics");
-	info.size = MaxPendingCopyThreads * sizeof(LinkedVRAMCopyWrite);
+	info.size = MaxCopyPayloads * sizeof(LinkedVRAMCopyWrite);
 	buffers.vram_copy_payloads = device->create_buffer(info);
 	device->set_name(*buffers.vram_copy_payloads, "vram-copy-payloads");
 
@@ -862,6 +904,9 @@ bool GSRenderer::init(Vulkan::Device *device_, const GSOptions &options)
 		}
 	}
 
+	// A third of a 16 GiB card is far more than the game ever has in use at once.
+	max_image_slab_size = std::min<VkDeviceSize>(max_image_slab_size, 256 * 1024 * 1024);
+
 	LOGI("Using image slab size of %llu MiB.\n",
 	     static_cast<unsigned long long>(max_image_slab_size / (1024 * 1024)));
 	LOGI("Using max allocated image memory per flush of %llu MiB.\n",
@@ -954,7 +999,7 @@ void GSRenderer::reserve_attribute_scratch(VkDeviceSize size, AttributeScratch &
 		flush_attribute_scratch(scratch);
 
 		Vulkan::BufferCreateInfo info = {};
-		constexpr VkDeviceSize DefaultScratchBufferSize = 32 * 1024 * 1024;
+		constexpr VkDeviceSize DefaultScratchBufferSize = 16 * 1024 * 1024; // was 32
 		info.size = std::max<VkDeviceSize>(size, DefaultScratchBufferSize);
 		info.domain = Vulkan::BufferDomain::UMACachedCoherentPreferDevice;
 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -995,8 +1040,10 @@ VkDeviceSize GSRenderer::allocate_device_scratch(VkDeviceSize size, Scratch &scr
 	if (!scratch.buffer || scratch.offset + size > scratch.size)
 	{
 		Vulkan::BufferCreateInfo info = {};
-		constexpr VkDeviceSize DefaultScratchBufferSize = 32 * 1024 * 1024;
-		info.size = std::max<VkDeviceSize>(size, DefaultScratchBufferSize);
+		constexpr VkDeviceSize DefaultScratchBufferSize = 8 * 1024 * 1024; // was 32
+		info.size = DefaultScratchBufferSize;
+		while (info.size < size)
+			info.size *= 2; // round sizes, so the memory can be reused
 		info.domain = data ? Vulkan::BufferDomain::LinkedDeviceHostPreferDevice : Vulkan::BufferDomain::Device;
 		info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
 		             VK_BUFFER_USAGE_TRANSFER_DST_BIT |
@@ -1228,6 +1275,8 @@ void GSRenderer::flush_submit(uint64_t value)
 		fprintf(stderr, "[gcframe] PS2X_PGS_GCFRAME=%d (1 = advance the frame context only at frame boundaries)\n", on ? 1 : 0);
 		return on; }();
 	const bool advance = !s_gcframe || frame_boundary_flush;
+	if (frame_boundary_flush)
+		end_of_frame_trim();
 	frame_boundary_flush = false;
 	if (!device->get_system_handles().timeline_trace_file && advance)
 		device->next_frame_context();
@@ -1265,6 +1314,13 @@ void GSRenderer::log_timestamps()
 	{
 		double t = device->convert_device_timestamp_delta(
 				itr->ts_start->get_timestamp_ticks(), itr->ts_end->get_timestamp_ticks());
+		if (!itr->label.empty())
+		{
+			char ms[32];
+			snprintf(ms, sizeof(ms), "%.3f ", t * 1000.0);
+			measured_instances.push_back(ms + itr->label);
+			continue;
+		}
 		timestamp_total_time[int(itr->type)] += t;
 	}
 	timestamps.erase(timestamps.begin(), itr);
@@ -1334,6 +1390,8 @@ void GSRenderer::recycle_image_handle(Vulkan::ImageHandle image)
 	{
 		recycled_image_handles.push_back(std::move(image));
 	}
+	else
+		recycled_image_handles.push_back(std::move(image)); // goes to exact_image_pool
 }
 
 Vulkan::ImageHandle GSRenderer::copy_cached_texture(const Vulkan::Image &img, const VkRect2D &rect)
@@ -1390,7 +1448,7 @@ Vulkan::ImageHandle GSRenderer::create_cached_texture(const TextureDescriptor &d
 	Vulkan::ImageHandle img;
 	if (replacement_iface && desc.samples == 1 && !desc.alpha_only_write)
 	{
-		img = replacement_iface->replace(desc, replacement_tex0, replacement_texclut, *device);
+		img = replacement_iface->replace(desc, replacement_tex0, replacement_texclut, replacement_texa, replacement_clamp, *device);
 		replaced = bool(img);
 		if (replaced) replaced_images.insert(&*img);
 	}
@@ -1454,7 +1512,8 @@ Vulkan::ImageHandle GSRenderer::create_cached_texture(const TextureDescriptor &d
 	barrier.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 	barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
 
-	post_image_barriers.push_back(barrier);
+	if (!replaced)
+		post_image_barriers.push_back(barrier);
 	{   // [texreplace] C++14: a default member initializer makes TextureUpload a non-aggregate
 		TextureUpload up;
 		up.image = img;
@@ -1616,7 +1675,7 @@ void GSRenderer::flush_host_vram_copy(const uint32_t *block_indices, uint32_t nu
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_TRANSFER_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "sync-host-to-vram");
-		timestamps.push_back({ TimestampType::SyncHostToVRAM, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::SyncHostToVRAM, std::move(start_ts), std::move(end_ts), {} });
 	}
 
 	cmd.barrier(stages, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -1646,7 +1705,7 @@ void GSRenderer::flush_readback(const uint32_t *page_indices, uint32_t num_indic
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_2_COPY_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "readback");
-		timestamps.push_back({ TimestampType::Readback, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::Readback, std::move(start_ts), std::move(end_ts), {} });
 	}
 
 	cmd.barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -1676,7 +1735,7 @@ Vulkan::BindlessDescriptorPoolHandle GSRenderer::get_bindless_pool()
 	}
 	else
 	{
-		return device->create_bindless_descriptor_pool(Vulkan::BindlessResourceType::Image, 4096, 64 * 1024);
+		return device->create_bindless_descriptor_pool(Vulkan::BindlessResourceType::Image, 4096, 16 * 1024);
 	}
 }
 
@@ -2062,7 +2121,7 @@ void GSRenderer::dispatch_triangle_setup(Vulkan::CommandBuffer &cmd, const Rende
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "triangle-setup");
-		timestamps.push_back({ TimestampType::TriangleSetup, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::TriangleSetup, std::move(start_ts), std::move(end_ts), {} });
 	}
 }
 
@@ -2229,7 +2288,7 @@ void GSRenderer::dispatch_binning(Vulkan::CommandBuffer &cmd, const RenderPass &
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "binning");
-		timestamps.push_back({ TimestampType::Binning, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::Binning, std::move(start_ts), std::move(end_ts), {} });
 	}
 	cmd.enable_subgroup_size_control(false);
 	cmd.set_specialization_constant_mask(0);
@@ -2577,6 +2636,53 @@ void GSRenderer::dispatch_read_aliased_depth_passes(Vulkan::CommandBuffer &cmd, 
 	}
 }
 
+// Alone on the GPU, between two timestamps, with a summary of what it draws.
+void GSRenderer::dispatch_shading_measured(Vulkan::CommandBuffer &cmd, const RenderPass &rp, uint32_t instance,
+                                           uint32_t base_primitive, uint32_t num_primitives)
+{
+	const auto wait = [&cmd]() {
+		cmd.barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+		            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+		            VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+	};
+	wait();
+	auto from = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	dispatch_shading(cmd, rp, instance, base_primitive, num_primitives);
+	auto to = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	wait();
+
+	auto &inst = rp.instances[instance];
+	uint32_t total = 0, opaque = 0, z_write = 0, z_test = 0, sprites = 0;
+	double area = 0.0;
+	const PrimitiveAttribute *first = nullptr;
+	for (uint32_t i = 0; i < num_primitives; i++)
+	{
+		auto &prim = buffers.prim[base_primitive + i];
+		if (((prim.state >> STATE_VERTEX_RENDER_PASS_INSTANCE_OFFSET) &
+		     ((1u << STATE_VERTEX_RENDER_PASS_INSTANCE_COUNT) - 1u)) != instance)
+			continue;
+		if (!first)
+			first = &prim;
+		const bool sprite = ((prim.state >> STATE_BIT_SPRITE) & 1u) != 0;
+		total++;
+		sprites += sprite;
+		opaque += (prim.state >> STATE_BIT_OPAQUE) & 1u;
+		z_write += (prim.state >> STATE_BIT_Z_WRITE) & 1u;
+		z_test += (prim.state >> STATE_BIT_Z_TEST) & 1u;
+		area += double(prim.bb.z - prim.bb.x + 1) * double(prim.bb.w - prim.bb.y + 1) * (sprite ? 1.0 : 0.5);
+	}
+	const uint32_t width = inst.coarse_tiles_width << rp.coarse_tile_size_log2;
+	const uint32_t height = inst.coarse_tiles_height << rp.coarse_tile_size_log2;
+	char label[320];
+	snprintf(label, sizeof(label),
+	         "fbp=%03x %ux%u amostras=%u z=%d%d tile=%u prims=%u sprites=%u opacas=%u zw=%u zt=%u camadas=%.1f fbmsk=%08x tex=%08x blend=%05x",
+	         uint32_t(inst.fb.frame.desc.FBP), width, height, 1u << (inst.sampling_rate_x_log2 + inst.sampling_rate_y_log2),
+	         int(inst.z_sensitive), int(inst.z_write), 1u << rp.coarse_tile_size_log2, total, sprites, opaque, z_write, z_test,
+	         area / std::max(1.0, double(width) * height), first ? first->fbmsk : 0u, first ? first->tex : 0u,
+	         first ? rp.states[(first->state >> STATE_INDEX_BIT_OFFSET) & ((1u << STATE_INDEX_BIT_COUNT) - 1u)].blend_mode : 0u);
+	timestamps.push_back({ TimestampType::Shading, std::move(from), std::move(to), label });
+}
+
 void GSRenderer::dispatch_shading(Vulkan::CommandBuffer &cmd, const RenderPass &rp, uint32_t instance,
                                   uint32_t base_primitive, uint32_t num_primitives)
 {
@@ -2595,7 +2701,9 @@ void GSRenderer::dispatch_shading(Vulkan::CommandBuffer &cmd, const RenderPass &
 	uint32_t minimum_subgroup_size_log2 = inst.sampling_rate_x_log2 + inst.sampling_rate_y_log2;
 
 	// Prefer Wave64 if we can get away with it.
-	if (device->supports_subgroup_size_log2(true, 6, 6))
+	if (prefer_wave32 && device->supports_subgroup_size_log2(true, 5, 5))
+		cmd.set_subgroup_size_log2(true, 5, 5);
+	else if (device->supports_subgroup_size_log2(true, 6, 6))
 		cmd.set_subgroup_size_log2(true, 6, 6);
 	else if (device->supports_subgroup_size_log2(true, minimum_subgroup_size_log2, 6))
 		cmd.set_subgroup_size_log2(true, minimum_subgroup_size_log2, 6);
@@ -3083,7 +3191,10 @@ void GSRenderer::flush_rendering(const RenderPass &rp, uint32_t instance,
 		}
 	}
 
-	dispatch_shading(cmd, rp, instance, base_primitive, num_primitives);
+	if (measure_instances && enable_timestamps)
+		dispatch_shading_measured(cmd, rp, instance, base_primitive, num_primitives);
+	else
+		dispatch_shading(cmd, rp, instance, base_primitive, num_primitives);
 
 	if (device->consumes_debug_markers())
 		cmd.end_region();
@@ -3377,7 +3488,7 @@ void GSRenderer::flush_rendering(const RenderPass &rp)
 		{
 			end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 			device->register_time_interval("GPU", start_ts, end_ts, "shading");
-			timestamps.push_back({TimestampType::Shading, std::move(start_ts), std::move(end_ts)});
+			timestamps.push_back({TimestampType::Shading, std::move(start_ts), std::move(end_ts), {}});
 		}
 
 		stats.num_primitives += rp.num_primitives;
@@ -3394,6 +3505,18 @@ Vulkan::ImageHandle GSRenderer::pull_image_handle_from_slab(
 	if (!Util::is_pow2(width) || !Util::is_pow2(height) || levels > 7 ||
 	    width > 1024 || height > 1024 || width == 0 || height == 0)
 	{
+		const uint32_t layers = samples > 1 ? samples + 1 : 1;
+		for (size_t i = exact_image_pool.size(); i-- > 0;)
+		{
+			const auto &info = exact_image_pool[i].image->get_create_info();
+			if (info.width == width && info.height == height && info.levels == levels && info.layers == layers)
+			{
+				auto res = std::move(exact_image_pool[i].image);
+				exact_image_pool.erase(exact_image_pool.begin() + i);
+				exact_image_pool_size -= VkDeviceSize(width) * height * layers * sizeof(uint32_t);
+				return res;
+			}
+		}
 		return {};
 	}
 
@@ -3417,6 +3540,15 @@ void GSRenderer::move_image_handles_to_slab()
 {
 	for (auto &handle : recycled_image_handles)
 	{
+		if (!Util::is_pow2(handle->get_width()) || !Util::is_pow2(handle->get_height()) ||
+		    handle->get_width() > 1024 || handle->get_height() > 1024 || handle->get_create_info().levels > 7)
+		{
+			exact_image_pool_size += VkDeviceSize(handle->get_width()) * handle->get_height() *
+			                         handle->get_create_info().layers * sizeof(uint32_t);
+			exact_image_pool.push_back({ std::move(handle), frame_count });
+			continue;
+		}
+
 		uint32_t W = Util::floor_log2(handle->get_width());
 		uint32_t H = Util::floor_log2(handle->get_height());
 		uint32_t levels = handle->get_create_info().levels;
@@ -3450,8 +3582,28 @@ void GSRenderer::move_image_handles_to_slab()
 	}
 }
 
+// Drops what the last half second did not use, and gives long-free memory back to the driver.
+void GSRenderer::end_of_frame_trim()
+{
+	++frame_count;
+	size_t drop = 0; // oldest first
+	while (drop < exact_image_pool.size() &&
+	       (frame_count - exact_image_pool[drop].frame > 30 || exact_image_pool_size > max_image_slab_size))
+	{
+		const auto &info = exact_image_pool[drop].image->get_create_info();
+		exact_image_pool_size -= VkDeviceSize(info.width) * info.height * info.layers * sizeof(uint32_t);
+		++drop;
+	}
+	exact_image_pool.erase(exact_image_pool.begin(), exact_image_pool.begin() + drop);
+
+	if (frame_count % 60 == 0)
+		device->trim_idle_memory(5);
+}
+
 void GSRenderer::flush_slab_cache()
 {
+	exact_image_pool.clear();
+	exact_image_pool_size = 0;
 	for (auto &l : recycled_image_pool)
 		for (auto &y : l)
 			for (auto &x : y)
@@ -3918,7 +4070,7 @@ void GSRenderer::flush_palette_upload()
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "palette-update");
-		timestamps.push_back({ TimestampType::PaletteUpdate, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::PaletteUpdate, std::move(start_ts), std::move(end_ts), {} });
 	}
 
 	cmd.barrier(VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
@@ -3958,7 +4110,7 @@ void GSRenderer::flush_cache_upload()
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "texture-upload");
-		timestamps.push_back({ TimestampType::TextureUpload, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::TextureUpload, std::move(start_ts), std::move(end_ts), {} });
 	}
 	cmd.end_region();
 
@@ -4147,7 +4299,7 @@ void GSRenderer::flush_transfer()
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "copy-vram");
-		timestamps.push_back({ TimestampType::CopyVRAM, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::CopyVRAM, std::move(start_ts), std::move(end_ts), {} });
 	}
 
 	pending_copies.clear();
@@ -4164,6 +4316,20 @@ void GSRenderer::transfer_overlap_barrier()
 {
 	flush_transfer();
 	stats.num_copy_barriers++;
+}
+
+// The picture for the TV is copied out before the next one is drawn, so one image per circuit is enough.
+Vulkan::ImageHandle GSRenderer::pull_circuit_image(Vulkan::CommandBuffer &cmd, uint32_t index, const Vulkan::ImageCreateInfo &info)
+{
+	auto &image = circuit_images[index];
+	if (image && image->get_width() == info.width && image->get_height() == info.height)
+	{
+		cmd.barrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+		            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+	}
+	else
+		image = device->create_image(info);
+	return image;
 }
 
 void GSRenderer::sample_crtc_circuit(Vulkan::CommandBuffer &cmd, const Vulkan::Image &img, const DISPFBBits &dispfb,
@@ -4689,7 +4855,7 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
 		{
 			image_info.width <<= hires_shift;   // [hires4x]
 			image_info.height <<= hires_shift;
-			circuit1 = device->create_image(image_info);
+			circuit1 = pull_circuit_image(cmd, 0, image_info);
 			sample_crtc_circuit(cmd, *circuit1, priv.dispfb1, rect, super_samples, promoted1, hires_shift);
 			device->set_name(*circuit1, "Circuit1");
 		}
@@ -4744,7 +4910,7 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
 		{
 			image_info.width <<= hires_shift;   // [hires4x]
 			image_info.height <<= hires_shift;
-			circuit2 = device->create_image(image_info);
+			circuit2 = pull_circuit_image(cmd, 1, image_info);
 			sample_crtc_circuit(cmd, *circuit2, priv.dispfb2, rect, super_samples, promoted2, hires_shift);
 			device->set_name(*circuit2, "Circuit2");
 		}
@@ -5167,7 +5333,7 @@ ScanoutResult GSRenderer::vsync(const PrivRegisterState &priv, const VSyncInfo &
 	{
 		end_ts = cmd.write_timestamp(VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT);
 		device->register_time_interval("GPU", start_ts, end_ts, "vsync");
-		timestamps.push_back({ TimestampType::VSync, std::move(start_ts), std::move(end_ts) });
+		timestamps.push_back({ TimestampType::VSync, std::move(start_ts), std::move(end_ts), {} });
 	}
 
 	result.image = std::move(merged);

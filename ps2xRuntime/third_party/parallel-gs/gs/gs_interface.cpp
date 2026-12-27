@@ -3,6 +3,7 @@
 // SPDX-FileContributor: Runar Heyer
 // SPDX-License-Identifier: LGPL-3.0+
 
+#include <cmath>
 #include "page_tracker.hpp"
 #include "gs_interface.hpp"
 #include "gs_util.hpp"
@@ -130,6 +131,120 @@ static bool write_mask_is_16bit_channel_slice(uint32_t psm, uint32_t color_mask)
 	return false;
 }
 
+bool GSInterface::triangle_is_opaque(const VertexPosition *pos, const VertexAttribute *attr) const
+{
+	auto &rule = state_tracker.opaque_rule;
+	if (!rule.possible)
+		return false;
+	// Flat ones may be treated as interface and interpolated beyond their edges.
+	if (pos[0].z == pos[1].z && pos[1].z == pos[2].z)
+		return false;
+
+	uint32_t lo = 255, hi = 0;
+	for (uint32_t i = 0; i < 3; i++)
+	{
+		lo = std::min<uint32_t>(lo, attr[i].rgba >> 24);
+		hi = std::max<uint32_t>(hi, attr[i].rgba >> 24);
+	}
+
+	// Interpolating between different values may round down.
+	const auto passes = [&](uint32_t alo, uint32_t ahi) {
+		if (rule.needs_one && (alo != 128 || ahi != 128))
+			return false;
+		const uint32_t safe = alo == ahi ? alo : (alo ? alo - 1 : 0);
+		return rule.test == ATST_ALWAYS || (rule.test == ATST_GEQUAL ? safe >= rule.ref : safe > rule.ref);
+	};
+
+	if (rule.vertex_only)
+		return passes(lo, hi);
+
+	// The part of the texture between the vertices, two texels wider for the filter and the edges.
+	float u_lo = 1e9f, u_hi = -1e9f, v_lo = 1e9f, v_hi = -1e9f;
+	for (uint32_t i = 0; i < 3; i++)
+	{
+		float u, v;
+		if (rule.fixed_uv)
+		{
+			u = float(attr[i].uv.x) * (1.0f / 16.0f);
+			v = float(attr[i].uv.y) * (1.0f / 16.0f);
+		}
+		else
+		{
+			if (!(attr[i].q > 0.0f)) // the triangle has to be in front of the camera for this to hold
+				return false;
+			u = attr[i].st.x / attr[i].q * float(rule.width);
+			v = attr[i].st.y / attr[i].q * float(rule.height);
+		}
+		u_lo = std::min(u_lo, u);
+		u_hi = std::max(u_hi, u);
+		v_lo = std::min(v_lo, v);
+		v_hi = std::max(v_hi, v);
+	}
+	if (!(std::abs(u_lo) < 60000.0f && std::abs(u_hi) < 60000.0f && std::abs(v_lo) < 60000.0f && std::abs(v_hi) < 60000.0f))
+		return false;
+
+	auto &tex = *rule.texture;
+	const auto cells = [](float from, float to, uint32_t size, uint32_t count, bool clamp, int &first, int &last) {
+		int a = int(std::floor(from - 2.0f)), b = int(std::floor(to + 2.0f));
+		if (clamp)
+		{
+			a = std::min(std::max(a, 0), int(size) - 1);
+			b = std::min(std::max(b, 0), int(size) - 1);
+		}
+		else if (b - a + 1 >= int(size))
+		{
+			a = 0;
+			b = int(size) - 1;
+		}
+		else
+		{
+			// May run past the end: the caller wraps the cells.
+			const int turn = a & ~(int(size) - 1);
+			a -= turn;
+			b -= turn;
+		}
+		first = int(uint32_t(a) * count / size);
+		last = int(uint32_t(b) * count / size);
+	};
+	int x0, x1, y0, y1;
+	cells(u_lo, u_hi, rule.width, tex.cols, rule.clamp_s, x0, x1);
+	cells(v_lo, v_hi, rule.height, tex.rows, rule.clamp_t, y0, y1);
+
+	// Nearly every triangle: vertices at 1.0, and a test for anything above zero.
+	if ((rule.texture_only || (lo == 128 && hi == 128)) &&
+	    (rule.test == ATST_ALWAYS || rule.ref == 0 || (rule.test == ATST_GEQUAL && rule.ref == 1)))
+	{
+		if (rule.needs_one)
+			return tex.count(tex.uneven, x0, x1, y0, y1) == 0;
+		return rule.test == ATST_ALWAYS || (rule.test == ATST_GEQUAL && rule.ref == 0) ||
+		       tex.count(tex.thin, x0, x1, y0, y1) == 0;
+	}
+
+	for (int y = y0; y <= y1; y++)
+	{
+		const uint32_t row = (uint32_t(y) % tex.rows) * tex.cols;
+		for (int x = x0; x <= x1; x++)
+		{
+			const uint32_t cell = row + uint32_t(x) % tex.cols;
+			uint32_t tlo = tex.lo[cell], thi = tex.hi[cell];
+			if (!rule.texture_only)
+			{
+				tlo = (tlo * lo) >> 7;
+				thi = (thi * hi) >> 7;
+			}
+			if (!passes(tlo, thi))
+				return false;
+		}
+	}
+	return true;
+}
+
+bool GSInterface::target_is_single_rate(uint32_t fbp) const
+{
+    return hacks.single_sample_display_pages[0] == fbp + 1u ||
+           hacks.single_sample_display_pages[1] == fbp + 1u;
+}
+
 void GSInterface::flush_render_pass(FlushReason reason)
 {
 	ParallelGS::RenderPass rp = {};
@@ -167,6 +282,7 @@ void GSInterface::flush_render_pass(FlushReason reason)
 
 		if (sampling_rate_y_log2 != 0 && rp.coarse_tile_size_log2 > 3)
 			rp.coarse_tile_size_log2 -= 1;
+		rp.coarse_tile_size_log2 = uint32_t(std::min(6, std::max(3, int(rp.coarse_tile_size_log2) + hacks.coarse_tile_bias)));
 
 		for (uint32_t i = 0; i < render_pass.num_instances; i++)
 		{
@@ -268,6 +384,13 @@ void GSInterface::flush_render_pass(FlushReason reason)
 					pass.sampling_rate_x_log2 = 0;
 					pass.sampling_rate_y_log2 = 0;
 				}
+			}
+
+			if ((sampling_rate_x_log2 || sampling_rate_y_log2) &&
+			    target_is_single_rate(uint32_t(inst.frame.desc.FBP)))
+			{
+				pass.sampling_rate_x_log2 = 0;
+				pass.sampling_rate_y_log2 = 0;
 			}
 
 			pass.z_sensitive = inst.z_sensitive;
@@ -612,6 +735,8 @@ void GSInterface::handle_clut_upload(uint32_t ctx_index)
 #endif
 		flush_pending_transfer(true);
 	}
+
+	if (watch) watch->clut_load(ctx.tex0.bits, registers.texclut.bits);
 
 	PageRectCLUT page = {};
 	uint32_t palette_width, palette_height;
@@ -1134,7 +1259,7 @@ uint32_t GSInterface::drawing_kick_update_state_vector()
 		state.combiner |= uint32_t(ctx.tex0.desc.TFX) << COMBINER_MODE_OFFSET;
 	}
 
-	state.combiner |= prim.desc.FGE ? COMBINER_FOG_BIT : 0;
+	state.combiner |= (prim.desc.FGE && !hacks.disable_fog) ? COMBINER_FOG_BIT : 0;
 	return find_or_place_unique_state_vector(state);
 }
 
@@ -1611,6 +1736,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 	if (desc.rect.levels == 1 && super_sampled_textures &&
 	    get_bits_per_pixel(desc.tex0.desc.PSM) >= 8 &&
 	    PRIMType(prim.desc.PRIM) == PRIMType::Sprite &&
+	    !target_is_single_rate(uint32_t(ctx.frame.desc.FBP)) &&
 	    tracker.texture_may_super_sample(state_tracker.tex.page_rects[0]))
 	{
 		desc.samples = 1u << (sampling_rate_x_log2 + sampling_rate_y_log2);
@@ -1719,7 +1845,8 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 		{
 			TRACE("CACHE IMAGE", desc);
 			desc.hash = hasher.get();
-			renderer.set_texture_replacement_source(registers.ctx[registers.prim.desc.CTXT].tex0.bits, registers.texclut.bits);   // [texreplace]
+			renderer.set_texture_replacement_source(registers.ctx[registers.prim.desc.CTXT].tex0.bits, registers.texclut.bits,
+			                                        registers.texa.bits, registers.ctx[registers.prim.desc.CTXT].clamp.bits);   // [texreplace]
 			image = renderer.create_cached_texture(desc);
 
 			// Long-term references can persist across render passes, and intended for normal resource textures.
@@ -1981,6 +2108,61 @@ void GSInterface::drawing_kick_update_state(FBFeedbackMode feedback_mode, const 
 	// Final output does not depend on previous color data at all.
 	if (!color_write_needs_previous_pixels)
 		p.state |= 1u << STATE_BIT_OPAQUE;
+
+	// A palette and vertex alpha can prove that a textured draw always passes the alpha test.
+	auto &rule = state_tracker.opaque_rule;
+	rule = {};
+	if (watch && !hacks.disable_opacity_proof && color_write_needs_previous_pixels && !ctx.test.desc.DATE &&
+	    !render_pass.is_color_feedback && !render_pass.is_depth_feedback &&
+	    !prim.desc.AA1 && !registers.pabe.desc.PABE &&
+	    (p.state & (1u << STATE_BIT_Z_TEST)) != 0 && (p.state & (1u << STATE_BIT_Z_WRITE)) != 0)
+	{
+		const bool blend = prim.desc.ABE != 0;
+		const bool lerp = ctx.alpha.desc.A == BLEND_RGB_SOURCE && ctx.alpha.desc.B == BLEND_RGB_DEST &&
+		                  ctx.alpha.desc.C == BLEND_ALPHA_SOURCE && ctx.alpha.desc.D == BLEND_RGB_DEST;
+		const bool testing = ctx.test.desc.ATE && ctx.test.desc.ATST != ATST_ALWAYS;
+		const uint32_t atst = testing ? uint32_t(ctx.test.desc.ATST) : uint32_t(ATST_ALWAYS);
+		const bool known_test = atst == ATST_ALWAYS || atst == ATST_GEQUAL || atst == ATST_GREATER;
+		rule.needs_one = blend;
+		rule.test = atst;
+		rule.ref = uint32_t(ctx.test.desc.AREF);
+		rule.possible = known_test && (!blend || lerp);
+
+		const uint32_t tfx = uint32_t(ctx.tex0.desc.TFX);
+		if (rule.possible && prim.desc.TME)
+		{
+			if (tfx != COMBINER_MODULATE && tfx != COMBINER_DECAL)
+				rule.possible = false;
+			else if (!ctx.tex0.desc.TCC)
+				rule.vertex_only = true;
+			else
+			{
+				const uint32_t index = p.tex & ((1u << TEX_TEXTURE_INDEX_BITS) - 1u);
+				const Vulkan::Image *replacement = nullptr;
+				rule.texture_only = tfx == COMBINER_DECAL;
+				if (index >= render_pass.tex_infos.size() || render_pass.tex_infos[index].info.arrayed)
+					rule.possible = false;
+				else
+				{
+					if ((render_pass.tex_infos[index].info.flags & TEX_INFO_REPLACED) != 0)
+						replacement = &render_pass.tex_infos[index].view->get_image();
+					// Clamping to a region never reads more than the whole texture; repeating one reads elsewhere.
+					if (!(ctx.tex1.desc.mmin_has_mipmap() && ctx.tex1.desc.MXL) &&
+					    ctx.clamp.desc.WMS != CLAMPBits::REGION_REPEAT && ctx.clamp.desc.WMT != CLAMPBits::REGION_REPEAT &&
+					    ctx.clamp.desc.WMS != CLAMPBits::REGION_CLAMP && ctx.clamp.desc.WMT != CLAMPBits::REGION_CLAMP)
+						rule.texture = watch->opacity(ctx.tex0.bits, replacement);
+					rule.possible = bool(rule.texture);
+					rule.width = 1u << uint32_t(ctx.tex0.desc.TW);
+					rule.height = 1u << uint32_t(ctx.tex0.desc.TH);
+					rule.clamp_s = ctx.clamp.desc.WMS == CLAMPBits::CLAMP;
+					rule.clamp_t = ctx.clamp.desc.WMT == CLAMPBits::CLAMP;
+					rule.fixed_uv = prim.desc.FST != 0;
+				}
+			}
+		}
+		else
+			rule.vertex_only = true;
+	}
 
 	// Points and Sprites don't get AA1.
 	// I assume blending still happens (since AA1 implies blending),
@@ -2637,6 +2819,8 @@ void GSInterface::drawing_kick_append()
 		                                 prim.desc))
 		{
 			auto &state = render_pass.prim[render_pass.primitive_count - 1].state;
+			if (state_tracker.opaque_rule.possible && !triangle_is_opaque(pos, attr))
+				state &= ~(1u << STATE_BIT_OPAQUE);
 			state |= (1u << STATE_BIT_PARALLELOGRAM) |
 			         (render_pass.last_triangle_parallelogram_order.x << STATE_PARALLELOGRAM_PROVOKING_OFFSET);
 
@@ -2738,6 +2922,8 @@ void GSInterface::drawing_kick_append()
 		prim_attr.state |= 1u << STATE_BIT_SNAP_ATTRIBUTE;
 		prim_attr.state &= ~(1u << STATE_BIT_MULTISAMPLE);
 	}
+	else if (num_vertices == 3 && state_tracker.opaque_rule.possible && triangle_is_opaque(pos, attr))
+		prim_attr.state |= 1u << STATE_BIT_OPAQUE;
 	else if (is_line)
 	{
 		prim_attr.state |= 1u << STATE_BIT_PARALLELOGRAM;
@@ -2852,12 +3038,16 @@ void GSInterface::drawing_kick_append()
 		auto fb_rect = compute_fb_rect();
 		fb_rect.write_mask &= fb_instance.color_write_mask;
 		tracker.mark_fb_write(fb_rect);
+		if (watch) watch->gpu_write(fb_rect);
 
 		if (fb_instance.z_sensitive)
 		{
 			auto z_rect = compute_z_rect();
 			if (fb_instance.z_write)
+			{
 				tracker.mark_fb_write(z_rect);
+				if (watch) watch->gpu_write(z_rect);
+			}
 			else
 				tracker.mark_fb_read(z_rect);
 		}
@@ -3046,6 +3236,19 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
 		                                  transfer_state.copy.bitbltbuf.desc.DBW,
 		                                  transfer_state.copy.bitbltbuf.desc.DPSM);
 
+		if (watch)
+		{
+			const auto &c = transfer_state.copy;
+			const uint64_t bits = uint64_t(c.trxreg.desc.RRW) * c.trxreg.desc.RRH *
+			                      get_bits_per_pixel(c.bitbltbuf.desc.DPSM);
+			if (bits && bits <= uint64_t(transfer_state.required_qwords) * 64u &&
+			    transfer_state.host_to_local_payload.size() >= transfer_state.required_qwords)
+				watch->upload(transfer_state.host_to_local_payload.data(), c.bitbltbuf.desc.DBP, c.bitbltbuf.desc.DBW,
+				              c.bitbltbuf.desc.DPSM, c.trxpos.desc.DSAX, c.trxpos.desc.DSAY, c.trxreg.desc.RRW, c.trxreg.desc.RRH);
+			else
+				watch->gpu_write(dst_rect);
+		}
+
 		bool copy_cpu = false;
 
 		transfer_state.copy.host_data = transfer_state.host_to_local_payload.data();
@@ -3195,7 +3398,7 @@ void GSInterface::flush_pending_transfer(bool keep_alive)
 	}
 }
 
-void GSInterface::read_transfer_fifo(void *data, uint32_t num_128b_words)
+uint32_t GSInterface::read_transfer_fifo(void *data, uint32_t num_128b_words)
 {
 	uint32_t to_copy = std::min<uint32_t>(num_128b_words, transfer_state.fifo_readback_128b_size - transfer_state.fifo_readback_128b_offset);
 
@@ -3211,11 +3414,14 @@ void GSInterface::read_transfer_fifo(void *data, uint32_t num_128b_words)
 		memset(static_cast<uint8_t *>(data) + 16 * to_copy, 0, (num_128b_words - to_copy) * 16);
 
 	transfer_state.fifo_readback_128b_offset += to_copy;
+	return to_copy;
 }
 
 void GSInterface::init_transfer()
 {
 	flush_pending_transfer(false);
+	transfer_state.fifo_readback_128b_size = 0;
+	transfer_state.fifo_readback_128b_offset = 0;
 
 	transfer_state.copy.trxdir = registers.trxdir;
 	transfer_state.copy.trxreg = registers.trxreg;
@@ -3243,6 +3449,13 @@ void GSInterface::init_transfer()
 		                                  transfer_state.copy.bitbltbuf.desc.SPSM);
 
 		transfer_state.copy.needs_shadow_vram = tracker.mark_transfer_copy(dst_rect, src_rect);
+		if (watch)
+		{
+			const auto &c = transfer_state.copy;
+			watch->local_copy(c.bitbltbuf.desc.SBP, c.bitbltbuf.desc.SBW, c.bitbltbuf.desc.SPSM, c.trxpos.desc.SSAX,
+			                  c.trxpos.desc.SSAY, c.bitbltbuf.desc.DBP, c.bitbltbuf.desc.DBW, c.bitbltbuf.desc.DPSM,
+			                  c.trxpos.desc.DSAX, c.trxpos.desc.DSAY, c.trxreg.desc.RRW, c.trxreg.desc.RRH);
+		}
 		tracker.invalidate_texture_cache(render_pass.clut_instance);
 		renderer.copy_vram(transfer_state.copy, dst_rect);
 		invalidate_promoted_backbuffer(transfer_state.copy.bitbltbuf.desc.DBP / PGS_BLOCKS_PER_PAGE);
@@ -4318,6 +4531,35 @@ void GSInterface::flush()
 		renderer.wait_timeline(value);
 }
 
+void GSInterface::restore_register_state(const RegisterState &state)
+{
+	flush();
+	transfer_state.fifo_readback_128b_size = 0;
+	transfer_state.fifo_readback_128b_offset = 0;
+	transfer_state.host_to_local_active = false;
+	transfer_state.host_to_local_payload.clear();
+	transfer_state.last_flushed_qwords = 0;
+	reset_vertex_queue();
+	for (auto &path : paths)
+		path = {};
+	// The palette in use is not in VRAM but in the CLUT buffer: loaded again from where it came.
+	const auto paletted = [](uint32_t psm) { return psm == PSMT8 || psm == PSMT4 || psm == PSMT8H || psm == PSMT4HL || psm == PSMT4HH; };
+	a_d_TEXCLUT(state.texclut.bits);
+	for (int i = 0; i < 2; i++)
+	{
+		auto tex0 = state.ctx[i].tex0;
+		if (!paletted(uint32_t(tex0.desc.PSM)))
+			continue;
+		tex0.desc.CLD = 1;
+		if (i == 0)
+			a_d_TEX0_1(tex0.bits);
+		else
+			a_d_TEX0_2(tex0.bits);
+	}
+	registers = state;
+	clobber_register_state();
+}
+
 void GSInterface::clobber_register_state()
 {
 	state_tracker.dirty_flags = STATE_DIRTY_ALL_BITS;
@@ -4490,6 +4732,7 @@ void GSInterface::set_debug_mode(const DebugMode &mode)
 void GSInterface::set_hacks(const Hacks &hacks_)
 {
 	hacks = hacks_;
+	renderer.prefer_wave32 = hacks.prefer_wave32;
 	state_tracker.dirty_flags |= STATE_DIRTY_TEX_BIT | STATE_DIRTY_PRIM_TEMPLATE_BIT;
 
 	if (!hacks.backbuffer_promotion)
