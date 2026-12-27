@@ -1,6 +1,39 @@
 #include "games_database.h"
 #include <unordered_map>
 
+std::string normalizeDiscSerial(std::string_view elfName)
+{
+    if (elfName.size() != 10u && elfName.size() != 11u)
+        return {};
+    if (elfName[4] != '-' && elfName[4] != '_')
+        return {};
+    if (elfName.size() == 11u && elfName[8] != '.')
+        return {};
+
+    std::string serial;
+    serial.reserve(10u);
+    for (const char ch : elfName.substr(0u, 4u))
+    {
+        if (ch >= 'a' && ch <= 'z')
+            serial += static_cast<char>(ch - 'a' + 'A');
+        else if (ch >= 'A' && ch <= 'Z')
+            serial += ch;
+        else
+            return {};
+    }
+    serial += '-';
+    for (size_t i = 5u; i < elfName.size(); ++i)
+    {
+        if (elfName.size() == 11u && i == 8u)
+            continue;
+        const char ch = elfName[i];
+        if (ch < '0' || ch > '9')
+            return {};
+        serial += ch;
+    }
+    return serial;
+}
+
 static const std::unordered_map<std::string, std::string> gameDatabase =
 {
     { "SLUS-20267", "hack Part 1 - Infection (USA)" },

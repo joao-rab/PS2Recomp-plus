@@ -3,6 +3,7 @@
 #include "ps2_stubs.h"
 #include "ps2_syscalls.h"
 #include "game_overrides.h"
+#include "games_database.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
@@ -28,6 +29,7 @@
 #include <chrono>
 #include <atomic>
 #include <cstdio>
+#include <cinttypes>
 #include <cstdlib>
 #include <thread>
 #include <unordered_map>
@@ -114,13 +116,12 @@ namespace
 
     thread_local DispatchHistory g_dispatchHistory;
 
-    bool computeFileCrc32(const std::string &path, uint32_t &crcOut)
+    std::optional<uint32_t> computeElfCrc32(std::ifstream &file)
     {
-        std::ifstream file(path, std::ios::binary);
-        if (!file.is_open())
-        {
-            return false;
-        }
+        file.clear();
+        file.seekg(0, std::ios::beg);
+        if (!file)
+            return std::nullopt;
 
         static const std::array<uint32_t, 256> table = []
         {
@@ -148,12 +149,23 @@ namespace
                 crc = table[(crc ^ buffer[static_cast<size_t>(i)]) & 0xFFu] ^ (crc >> 8u);
             }
         }
-        if (file.bad())
-        {
-            return false;
-        }
-        crcOut = ~crc;
-        return true;
+        if (file.bad() || !file.eof())
+            return std::nullopt;
+        return ~crc;
+    }
+
+    std::string makeGameStorageKey(const ps2x::iop::GameIdentity &identity)
+    {
+        std::string serial = normalizeDiscSerial(identity.elfName);
+        if (!serial.empty())
+            return serial;
+        if (!identity.crc32)
+            return {};
+
+        char key[sizeof("ELF-00000000-00000000")];
+        std::snprintf(key, sizeof(key), "ELF-%08" PRIX32 "-%08" PRIX32,
+                      *identity.crc32, identity.entryPoint);
+        return key;
     }
 
     void pushDispatchPc(uint32_t pc)
@@ -850,6 +862,8 @@ bool PS2Runtime::initialize(const char *title)
 
 bool PS2Runtime::loadELF(const std::string &elfPath)
 {
+    m_gameIdentity.reset();
+    m_gameStorageKey.clear();
     configureIoPathsFromElf(elfPath);
 
     std::ifstream file(elfPath, std::ios::binary);
@@ -1075,16 +1089,9 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
 
     m_loadedModules.push_back(module);
 
-    uint32_t elfCrc32 = 0u;
-    const bool elfCrc32Valid = computeFileCrc32(elfPath, elfCrc32);
-    if (!elfCrc32Valid)
-    {
-        std::cerr << "[ps2xIOP] failed to compute ELF CRC32 for '" << elfPath << "'" << std::endl;
-    }
-    ps2x::iop::GameIdentity identity;
-    identity.elfName = module.name;
-    identity.entryPoint = m_cpuContext.pc;
-    identity.crc32 = elfCrc32;
+    ps2x::iop::GameIdentity identity{module.name, m_cpuContext.pc, computeElfCrc32(file)};
+    if (!identity.crc32)
+        std::cerr << "[runtime] failed to compute ELF CRC32 for '" << elfPath << "'" << std::endl;
     std::string romError;
     if (!m_romDevice.configure(identity, &romError))
     {
@@ -1094,12 +1101,14 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
 
     m_iopSubsystem->reset();
 
+    m_gameStorageKey = makeGameStorageKey(identity);
+    m_gameIdentity = std::move(identity);
     m_guestMemoryLayoutLocked = false;
     ps2_game_overrides::applyMatching(*this,
-                                      elfPath,
-                                      m_cpuContext.pc,
-                                      elfCrc32,
-                                      elfCrc32Valid);
+                                     m_gameIdentity->elfName,
+                                     m_gameIdentity->entryPoint,
+                                     m_gameIdentity->crc32.value_or(0u),
+                                     m_gameIdentity->crc32.has_value());
 
     RUNTIME_LOG("ELF file loaded successfully. Entry point: 0x" << std::hex << m_cpuContext.pc << std::dec);
     return true;

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,7 +21,7 @@ namespace ps2x::iop
     {
         std::string elfName;
         uint32_t entryPoint = 0;
-        uint32_t crc32 = 0;
+        std::optional<uint32_t> crc32;
     };
 
     struct GameMatcher

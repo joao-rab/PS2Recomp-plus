@@ -122,24 +122,6 @@ namespace
                                std::abort(); });
     }
 
-    std::string normalizeGameId(const std::string &folderName)
-    {
-        std::string result = folderName;
-
-        size_t underscore = result.find('_');
-        if (underscore != std::string::npos)
-            result[underscore] = '-';
-
-        size_t dot = result.find('.');
-        if (dot != std::string::npos)
-            result.erase(dot, 1);
-
-        std::ranges::transform(result, result.begin(), [](unsigned char character)
-                               { return static_cast<char>(std::toupper(character)); });
-
-        return result;
-    }
-
     std::filesystem::path getExecutablePath(int argc, char *argv[])
     {
         if (argc >= 2 && argv[1] && argv[1][0] != '\0')
@@ -177,7 +159,7 @@ int main(int argc, char *argv[])
 
         std::string filePathStr = pathObj.string();
         std::string elfName = pathObj.filename().string();
-        std::string normalizedId = normalizeGameId(elfName);
+        const std::string normalizedId = normalizeDiscSerial(elfName);
 
         std::string windowTitle = "PS2-Recomp | ";
         const char *gameName = getGameName(normalizedId);

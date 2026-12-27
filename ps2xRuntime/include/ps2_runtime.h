@@ -22,6 +22,7 @@
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <optional>
 #include <utility>
 
 #include "ps2_log.h"
@@ -357,6 +358,11 @@ public:
     MissingFunctionPolicy missingFunctionPolicy() const;
     void resetMissingFunctionReportOnce();
 
+    [[nodiscard]] const std::optional<ps2x::iop::GameIdentity> &gameIdentity() const noexcept { return m_gameIdentity; }
+    // Disc serial when known, otherwise a key derived from the ELF entry point and CRC.
+    // Empty when there is no reliable identifier for persistent data.
+    [[nodiscard]] const std::string &gameStorageKey() const noexcept { return m_gameStorageKey; }
+
     static const IoPaths &getIoPaths();
     static void setIoPaths(const IoPaths &paths);
     static void configureIoPathsFromElf(const std::string &elfPath);
@@ -520,6 +526,8 @@ private:
     PS2AudioBackend m_audioBackend;
     PSPadBackend m_padBackend;
     PS2RomDevice m_romDevice;
+    std::optional<ps2x::iop::GameIdentity> m_gameIdentity;
+    std::string m_gameStorageKey;
     PS2Vfs m_vfs;
     VU1Interpreter m_vu0{VU1Interpreter::Unit::VU0};
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};

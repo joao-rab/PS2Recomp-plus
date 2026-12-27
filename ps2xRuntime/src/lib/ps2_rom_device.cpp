@@ -49,7 +49,7 @@ namespace
         }
         if (matcher.crc32 != 0u)
         {
-            if (matcher.crc32 != identity.crc32)
+            if (!identity.crc32 || matcher.crc32 != *identity.crc32)
                 return -1;
             ++specificity;
         }
