@@ -16,6 +16,7 @@ option(PS2X_ENABLE_IOP_RPC_TRACE "Log unhandled IOP/SIF RPC trace suggestions" O
 option(PS2X_STRICT_RETURN_DIAGNOSTICS "Route generated JR $ra returns through runtime branch diagnostics" OFF)
 option(PS2X_SHOW_WINDOWS_CONSOLE "Show a console window for ps2EntryRunner on Windows release builds" ON)
 option(PS2X_ENABLE_DEBUG_UI "Build the desktop runtime debug UI" ON)
+option(PS2X_ENABLE_VU_JIT "Build the experimental x86-64 AVX2 VU recompiler where supported" ON)
 
 if(PS2X_ENABLE_SCCACHE)
     find_program(PS2X_SCCACHE_PROGRAM sccache)
@@ -395,8 +396,19 @@ add_library(ps2_runtime STATIC
     src/lib/vu/ps2_vu1_core.cpp
     src/lib/vu/ps2_vu1_upper.cpp
     src/lib/vu/ps2_vu1_lower.cpp
+    src/lib/vu/ps2_vu1_jit.cpp
     src/lib/games_database.cpp
 )
+
+if(PS2X_ENABLE_VU_JIT)
+    target_compile_definitions(ps2_runtime PRIVATE PS2X_ENABLE_VU_JIT=1)
+    # GCC 13 for MinGW can fail compiling the Xbyak emitter at -O2.
+    if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+       CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL "13" AND
+       CMAKE_CXX_COMPILER_VERSION VERSION_LESS "14")
+        set_source_files_properties(src/lib/vu/ps2_vu1_jit.cpp PROPERTIES COMPILE_OPTIONS "-O1")
+    endif()
+endif()
 
 if(PS2X_ENABLE_RUNTIME_LOGS)
     target_compile_definitions(ps2_runtime PUBLIC

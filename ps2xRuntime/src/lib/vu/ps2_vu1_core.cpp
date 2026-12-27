@@ -3,6 +3,7 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/ps2_memory.h"
 #include "ps2_vu1_detail.h"
+#include "ps2_vu1_jit.h"
 
 #include <algorithm>
 #include <cfenv>
@@ -1607,6 +1608,12 @@ void VU1Interpreter::execute(uint8_t *vuCode, uint32_t codeSize,
     m_state.vf[0][1] = 0.0f;
     m_state.vf[0][2] = 0.0f;
     m_state.vf[0][3] = 1.0f;
+
+    // Resume can have live interpreter pipeline entries. Only new invocations enter the JIT.
+    if (!m_state.dBitEnabled && !m_state.tBitEnabled && VuJit::enabled() &&
+        VuJit::run(*this, vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles))
+        return;
+
     run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
 }
 

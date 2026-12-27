@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 
 class GS;
 class PS2Memory;
@@ -63,6 +64,15 @@ public:
     const VU1State &state() const { return m_state; }
 
 private:
+    friend struct VuJitAccess;
+
+    struct JitCache;
+    struct JitCacheDeleter
+    {
+        void operator()(JitCache *cache) const noexcept;
+    };
+    std::unique_ptr<JitCache, JitCacheDeleter> m_jitCache;
+
     enum Pipeline : uint8_t
     {
         PipelineNone = 0,
