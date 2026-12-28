@@ -951,6 +951,10 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
     m_gameStorageKey.clear();
     m_overlayResolver = {};
     m_padInputFilter = {};
+    m_gameMenu = {};
+    m_gs.setGameDrawFilter({});
+    m_gs.setGameFogDisabled(false);
+    m_gs.setGameTextureProvider({});
     m_gs.setScanoutPolicy(GSScanoutPolicy::BackendDefault);
     configureIoPathsFromElf(elfPath);
 
@@ -1311,6 +1315,22 @@ bool PS2Runtime::setPadInputFilter(PadInputFilter filter)
     if (m_gameConfigurationLocked)
         return false;
     m_padInputFilter = std::move(filter);
+    return true;
+}
+
+bool PS2Runtime::setGameTextureProvider(std::shared_ptr<GSTextureProvider> provider)
+{
+    if (m_gameConfigurationLocked)
+        return false;
+    m_gs.setGameTextureProvider(std::move(provider));
+    return true;
+}
+
+bool PS2Runtime::setGameMenu(GameMenu menu)
+{
+    if (m_gameConfigurationLocked)
+        return false;
+    m_gameMenu = std::move(menu);
     return true;
 }
 

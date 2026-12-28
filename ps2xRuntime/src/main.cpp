@@ -11,6 +11,8 @@
 #include <iostream>
 #include <string>
 #include <filesystem>
+#include <cstdio>
+#include <vector>
 #include <fstream>
 #include <exception>
 #include <algorithm>
@@ -145,6 +147,25 @@ namespace
         throw std::runtime_error("Unable to determine executable path. Pass the guest ELF as argv[1] or define PS2X_DEFAULT_BOOT_ELF.");
 #endif
     }
+
+#if !defined(__ANDROID__) && !defined(PLATFORM_VITA)
+    // Started with no arguments (double click): boot.txt in the current folder gives the guest ELF on the first
+    // line and, optionally, the disc image on the second, both in UTF-8. The log then goes to log.txt.
+    std::vector<std::filesystem::path> readBootFile()
+    {
+        std::vector<std::filesystem::path> paths;
+        std::ifstream file("boot.txt");
+        std::string line;
+        while (paths.size() < 2 && std::getline(file, line))
+        {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (!line.empty())
+                paths.push_back(std::filesystem::u8path(line));
+        }
+        return paths;
+    }
+#endif
 }
 
 int main(int argc, char *argv[])
@@ -156,7 +177,17 @@ int main(int argc, char *argv[])
 
     try
     {
-        std::filesystem::path pathObj = getExecutablePath(argc, argv);
+        std::vector<std::filesystem::path> boot;
+#if !defined(__ANDROID__) && !defined(PLATFORM_VITA)
+        if (argc < 2)
+            boot = readBootFile();
+        if (!boot.empty())
+        {
+            std::freopen("log.txt", "w", stdout);
+            std::freopen("log.txt", "a", stderr);
+        }
+#endif
+        std::filesystem::path pathObj = boot.empty() ? getExecutablePath(argc, argv) : boot[0];
 
         if (argc > 3)
         {
@@ -165,9 +196,9 @@ int main(int argc, char *argv[])
         }
 
         std::filesystem::path discImage;
-        if (argc == 3)
+        if (argc == 3 || boot.size() == 2)
         {
-            discImage = argv[2];
+            discImage = boot.size() == 2 ? boot[1] : std::filesystem::path(argv[2]);
             std::error_code error;
             if (!std::filesystem::is_regular_file(discImage, error) ||
                 !std::ifstream(discImage, std::ios::binary))

@@ -13,6 +13,13 @@ namespace hostclock
     unsigned volumePercent();
     void setSpeedPercent(unsigned speed);
     void setVolumePercent(unsigned volume);
+
+    // Vblanks a second. 60 is the console; a game profile that scales its own step may ask for more.
+    // Videos count vblanks, and fast forward would only add frames, so both are held at 60.
+    void setFrameRate(unsigned hz);
+    unsigned frameRate();     // in use since the last vblank
+    unsigned nextFrameRate(); // the scheduler calls it at each vblank
+    void holdVideoRate();     // a video picture was asked for
     void sleepFor(std::chrono::nanoseconds duration);
 
     template <typename Rep, typename Period>

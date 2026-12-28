@@ -3,6 +3,7 @@
 #include "runtime/gs/gs_types.h"
 #include "runtime/gs/gs_texture_options.h"
 #include "runtime/ps2_host_settings.h"
+#include "runtime/ps2_game_extensions.h"
 
 #include <cstdint>
 #include <memory>
@@ -29,6 +30,8 @@ public:
     void finish();
     void setScale(int scale);
     void setTextureFilter(int filter);
+    void setDrawFilter(GSDrawFilter filter);
+    void setFogDisabled(bool disabled);
     void setPresentationOptions(ps2host::Presentation options);
     void resetRegisters();
 

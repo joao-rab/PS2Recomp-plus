@@ -35,6 +35,7 @@
 
 #if defined(PS2X_ENABLE_VU_JIT) && defined(__x86_64__) && defined(__GNUC__)
 #include <immintrin.h>
+#include <cpuid.h>
 #define XBYAK_NO_OP_NAMES
 #include "../../../third_party/xbyak/xbyak.h"
 
@@ -148,7 +149,8 @@ struct VuJitAccess
     using Pair = VU::DecodedInstructionPair;
     using Usage = VU::InstructionUsage;
 
-    static __attribute__((sysv_abi)) void kick(JitCtx *ctx, uint32_t vi) noexcept
+    // MinGW cannot emit exception tables for a sysv_abi function, so the handlers live in a normal one.
+    __attribute__((noinline)) static void kickPacket(JitCtx *ctx, uint32_t vi) noexcept
     {
         VU &vu = *ctx->vu;
         GifBatch &batch = *ctx->gif;
@@ -206,6 +208,8 @@ struct VuJitAccess
             copied += length;
         }
     }
+
+    static __attribute__((sysv_abi)) void kick(JitCtx *ctx, uint32_t vi) noexcept { kickPacket(ctx, vi); }
 
     // EFU and random-number instructions: rare, so the interpreter does them. Returns the EFU result bits.
     static __attribute__((sysv_abi)) uint32_t slowLower(JitCtx *ctx, uint32_t instr)
@@ -1588,7 +1592,23 @@ bool VuJitAccess::run(VU &vu, uint8_t *code, uint32_t codeSize, uint8_t *data, u
     return true;
 }
 
-namespace { std::atomic<int> g_jitOn{-1}; }
+namespace
+{
+    std::atomic<int> g_jitOn{-1};
+
+    // __builtin_cpu_supports needs __cpu_model, which clang for MinGW (zig) does not ship.
+    bool hostHasAvx2()
+    {
+        unsigned a = 0, b = 0, c = 0, d = 0;
+        if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & (1u << 27)) || !(c & (1u << 28)))
+            return false; // no OSXSAVE or no AVX
+        unsigned lo = 0, hi = 0;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        if ((lo & 6u) != 6u)
+            return false; // the system does not save the YMM registers
+        return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & (1u << 5)) != 0;
+    }
+}
 
 bool VuJit::enabled()
 {
@@ -1596,13 +1616,14 @@ bool VuJit::enabled()
     if (v < 0)
     {
         const char *e = std::getenv("PS2X_VUJIT");
-        const int requested = e && std::strcmp(e, "1") == 0 && __builtin_cpu_supports("avx2") ? 1 : 0;
+        // On unless PS2X_VUJIT=0: the interpreter cannot keep games with heavy VU1 work at full speed.
+        const int requested = !(e && std::strcmp(e, "0") == 0) && hostHasAvx2() ? 1 : 0;
         if (g_jitOn.compare_exchange_strong(v, requested, std::memory_order_relaxed))
             v = requested;
     }
     return v != 0;
 }
-void VuJit::setEnabled(bool on) { g_jitOn.store(on && __builtin_cpu_supports("avx2") ? 1 : 0); }
+void VuJit::setEnabled(bool on) { g_jitOn.store(on && hostHasAvx2() ? 1 : 0); }
 bool VuJit::run(VU1Interpreter &vu, uint8_t *code, uint32_t codeSize, uint8_t *data, uint32_t dataSize,
                 GS &gs, PS2Memory *memory, uint32_t maxCycles)
 {

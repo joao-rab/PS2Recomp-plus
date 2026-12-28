@@ -180,6 +180,11 @@ namespace ps2host
                     ImGui::TextUnformatted("-1 unbinds a control. Button IDs 24 and 25 are the triggers.");
                     ImGui::EndTabItem();
                 }
+                if (const auto &game = runtime.gameMenu(); game.draw && ImGui::BeginTabItem(game.title.c_str()))
+                {
+                    game.draw();
+                    ImGui::EndTabItem();
+                }
                 ImGui::EndTabBar();
             }
             if (changed)

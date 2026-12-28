@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gs_texture_memory.h"
+#include "runtime/ps2_game_extensions.h"
 
 #include <filesystem>
 #include <memory>
@@ -8,7 +9,8 @@
 class GSTexturePack final : public ParallelGS::TextureReplacementInterface
 {
 public:
-    GSTexturePack(std::filesystem::path root, GSTextureMemory &memory);
+    GSTexturePack(std::filesystem::path root, GSTextureMemory &memory,
+                  std::shared_ptr<GSTextureProvider> provider = {});
     ~GSTexturePack() override;
 
     bool setModes(bool replace, bool dump);

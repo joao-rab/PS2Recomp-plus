@@ -131,8 +131,15 @@ bool GS::startVulkanRenderer(SDL_Window *window, const GSTexturePackOptions &tex
         return false;
     m_backend->Flush();
     m_backend->Sync(GSSyncReason::DebugReadback);
-    m_vulkan = GSVulkanBackend::create({m_localMemoryStorage, m_localMemorySize}, window, textures);
-    return m_vulkan != nullptr;
+    GSTexturePackOptions options = textures;
+    options.provider = m_textureProvider;
+    m_vulkan = GSVulkanBackend::create({m_localMemoryStorage, m_localMemorySize}, window, options);
+    if (!m_vulkan)
+        return false;
+    if (m_drawFilter)
+        m_vulkan->setDrawFilter(m_drawFilter);
+    m_vulkan->setFogDisabled(m_fogDisabled);
+    return true;
 }
 
 bool GS::setTexturePackModes(bool replace, bool dump)
@@ -167,6 +174,32 @@ bool GS::setVulkanScale(int scale)
         return false;
     m_vulkan->setScale(scale);
     return true;
+}
+
+void GS::setGameDrawFilter(GSDrawFilter filter)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_drawFilter = std::move(filter);
+#if defined(PS2X_HAVE_VULKAN_GS)
+    if (m_vulkan)
+        m_vulkan->setDrawFilter(m_drawFilter);
+#endif
+}
+
+void GS::setGameFogDisabled(bool disabled)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_fogDisabled = disabled;
+#if defined(PS2X_HAVE_VULKAN_GS)
+    if (m_vulkan)
+        m_vulkan->setFogDisabled(disabled);
+#endif
+}
+
+void GS::setGameTextureProvider(std::shared_ptr<GSTextureProvider> provider)
+{
+    std::lock_guard lock(m_stateMutex);
+    m_textureProvider = std::move(provider);
 }
 
 bool GS::setVulkanTextureFilter(int filter)

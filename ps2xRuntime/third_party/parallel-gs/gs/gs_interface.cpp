@@ -3108,7 +3108,7 @@ void GSInterface::drawing_kick_primitive(bool adc)
 
 	if (!adc)
 	{
-		if (!draw_is_degenerate())
+		if (!draw_is_degenerate() && !(draw_filter && draw_filter(draw_filter_user, registers)))
 			drawing_kick_append<list_primitive, fan_primitive, quad, num_vertices>();
 		else
 			TRACE("Degenerate Draw", DummyBits{});

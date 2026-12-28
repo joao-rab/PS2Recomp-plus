@@ -346,6 +346,9 @@ public:
 	void set_texture_replacement_interface(TextureReplacementInterface *iface) { renderer.set_texture_replacement_interface(iface); }   // [texreplace]
 
 	void set_texture_watch(TextureWatch *w) { watch = w; }
+	// Asked before each primitive is added; true leaves it out.
+	using DrawFilter = bool (*)(void *user, const RegisterState &registers);
+	void set_draw_filter(DrawFilter filter, void *user) { draw_filter = filter; draw_filter_user = user; }
 
 	// GIF payload format.
 	void gif_transfer(uint32_t path, const void *data, size_t size);
@@ -412,6 +415,8 @@ public:
 
 private:
 	TextureWatch *watch = nullptr;
+	DrawFilter draw_filter = nullptr;
+	void *draw_filter_user = nullptr;
 
 	friend class PageTracker;
 	void flush(PageTrackerFlushFlags flags, FlushReason reason);

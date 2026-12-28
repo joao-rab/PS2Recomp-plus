@@ -419,6 +419,12 @@ if(PS2X_ENABLE_SDL_HOST AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
    (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     find_package(SDL3 3.2 QUIET CONFIG)
     if(TARGET SDL3::SDL3)
+        if(MINGW AND TARGET raylib)
+            # raylib's CloseWindow has the name of a user32 function: it must be found before SDL3 brings in user32.
+            # By file: CMake would otherwise move the target behind SDL3's system libraries.
+            add_dependencies(ps2_runtime raylib)
+            target_link_libraries(ps2_runtime PRIVATE "$<TARGET_FILE:raylib>")
+        endif()
         target_link_libraries(ps2_runtime PRIVATE SDL3::SDL3)
         target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_SDL_HOST=1)
         set(PS2X_HAVE_SDL_HOST ON)
@@ -510,26 +516,6 @@ file(GLOB RUNNER_SRC_FILES CONFIGURE_DEPENDS
 add_library(ps2_state_zstd STATIC third_party/zstd/zstd.c)
 target_include_directories(ps2_state_zstd SYSTEM PUBLIC third_party/zstd)
 target_link_libraries(ps2_runtime PRIVATE ps2_state_zstd)
-
-# Reject states when the recompiled runner or the machine layout changes.
-file(GLOB_RECURSE PS2X_STATE_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/include/*.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/src/*.h"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/src/*.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/gs/*.hpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/gs/*.cpp")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PS2X_STATE_SOURCES})
-set(PS2X_STATE_FINGERPRINT
-    "${CMAKE_SYSTEM_NAME}|${CMAKE_SYSTEM_PROCESSOR}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_CXX_FLAGS}|${PS2X_ENABLE_FFMPEG}|${PS2X_ENABLE_VU_JIT}|${PS2X_ENABLE_VULKAN_GS}|${PS2X_STRICT_RETURN_DIAGNOSTICS}")
-foreach(PS2X_STATE_SOURCE IN LISTS PS2X_STATE_SOURCES)
-    file(SHA256 "${PS2X_STATE_SOURCE}" PS2X_STATE_SOURCE_HASH)
-    string(APPEND PS2X_STATE_FINGERPRINT "${PS2X_STATE_SOURCE_HASH}")
-endforeach()
-string(SHA256 PS2X_STATE_BUILD_ID "${PS2X_STATE_FINGERPRINT}")
-target_compile_definitions(ps2_runtime PRIVATE PS2X_STATE_BUILD_ID="${PS2X_STATE_BUILD_ID}")
 
 set(RUNNER_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/src/runner/main.cpp")
 set(ROOT_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")

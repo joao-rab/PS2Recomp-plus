@@ -24,7 +24,9 @@ namespace
     using Status = SaveStateManager::Status;
     namespace fs = std::filesystem;
     constexpr std::array<char, 8> kMagic{'P','S','2','X','S','T','A','T'};
-    constexpr uint32_t kVersion = 1u;
+    // States survive rebuilds and updates. Raise this whenever what a section holds changes, or when
+    // the recompiler changes which guest addresses can be resumed.
+    constexpr uint32_t kVersion = 2u;
     constexpr uint32_t kEndian = 0x01020304u;
     constexpr auto kWaitForBoundary = std::chrono::seconds(4);
 
@@ -33,7 +35,7 @@ namespace
         uint32_t elfCrc = 0, entry = 0;
         uint32_t backend = 0, abi = 0;
         uint64_t media = 0;
-        std::array<char, 64> build{};
+        std::array<char, 64> reserved{}; // keeps the header at 128 bytes
         bool operator==(const Identity &) const = default;
     };
 
@@ -46,33 +48,16 @@ namespace
         uint64_t raw = 0, packed = 0;
     };
     static_assert(sizeof(Header) == 128 && std::is_trivially_copyable_v<Header>);
-    static_assert(sizeof(PS2X_STATE_BUILD_ID) == 65);
 
+    // The boot ELF's CRC identifies the game; the image size tells discs with the same ELF apart.
+    // Paths and dates are left out so a moved or copied game folder keeps its states.
     uint64_t mountedMediaId(const PS2Runtime::IoPaths &paths)
     {
-        // The CRC of the boot ELF identifies the executable. Bind external media to its configured path and metadata.
-        uint64_t hash = 14695981039346656037ull;
-        const auto add = [&](std::string_view bytes)
-        {
-            for (const unsigned char byte : bytes)
-                hash = (hash ^ byte) * 1099511628211ull;
-            hash = (hash ^ 0xFFu) * 1099511628211ull;
-        };
-        for (const auto *path : {&paths.cdImage, &paths.cdRoot, &paths.hostRoot, &paths.mcRoot})
-        {
-            const auto utf8 = path->generic_u8string();
-            add({reinterpret_cast<const char *>(utf8.data()), utf8.size()});
-        }
-
-        if (!paths.cdImage.empty())
-        {
-            std::error_code error;
-            const auto size = fs::file_size(paths.cdImage, error);
-            add(error ? "missing-size" : std::to_string(size));
-            const auto modified = fs::last_write_time(paths.cdImage, error);
-            add(error ? "missing-time" : std::to_string(modified.time_since_epoch().count()));
-        }
-        return hash;
+        if (paths.cdImage.empty())
+            return 0;
+        std::error_code error;
+        const auto size = fs::file_size(paths.cdImage, error);
+        return error ? 0 : static_cast<uint64_t>(size);
     }
 
     Identity identityOf(const PS2Runtime &runtime, uint32_t backend)
@@ -87,11 +72,11 @@ namespace
         result.backend = backend;
         uint32_t abi = 2166136261u;
         for (const size_t size : {sizeof(void *), sizeof(R5900Context), sizeof(VU1State), sizeof(GSContext),
-                                  sizeof(GSVertex), sizeof(EeAlarm), sizeof(VIFRegisters), sizeof(DMARegisters)})
+                                  sizeof(GSVertex), sizeof(EeAlarm), sizeof(EeIrqHandler), sizeof(EeWaitPayload),
+                                  sizeof(VIFRegisters), sizeof(DMARegisters)})
             abi = (abi ^ static_cast<uint32_t>(size)) * 16777619u;
         result.abi = abi;
         result.media = mountedMediaId(PS2Runtime::getIoPaths());
-        std::memcpy(result.build.data(), PS2X_STATE_BUILD_ID, result.build.size());
         return result;
     }
 

@@ -238,8 +238,8 @@ uint32_t PS2IopHostAdapter::allocateIopHandle(ps2x::iop::IopHandleKind kind)
         return 0;
     }
     return kind == ps2x::iop::IopHandleKind::RpcPacket
-               ? rpcAllocPacketAddr(rdram)
-               : rpcAllocServerAddr(rdram);
+               ? rpcAllocPacketAddr(rdram, m_runtime.guestMemoryLayout().kernelPoolBase)
+               : rpcAllocServerAddr(rdram, m_runtime.guestMemoryLayout().kernelPoolBase);
 }
 
 uint32_t PS2IopHostAdapter::allocateGuest(uint32_t size, uint32_t alignment)

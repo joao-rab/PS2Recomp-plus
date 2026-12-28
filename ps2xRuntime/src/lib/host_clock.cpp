@@ -33,6 +33,10 @@ namespace
         return value;
     }
 
+    std::atomic<unsigned> g_wantedRate{60u};
+    std::atomic<unsigned> g_rate{60u};
+    std::atomic<unsigned> g_videoVBlanks{0u};
+
     std::atomic<unsigned> &hostVolume()
     {
         static std::atomic<unsigned> value{configuredPercent("PS2X_VOLUME", 100u, 0u, 100u)};
@@ -42,6 +46,20 @@ namespace
 
 unsigned hostclock::speedPercent() { return hostSpeed().load(std::memory_order_relaxed); }
 unsigned hostclock::volumePercent() { return hostVolume().load(std::memory_order_relaxed); }
+
+void hostclock::setFrameRate(unsigned hz) { g_wantedRate.store(std::clamp(hz, 60u, 240u), std::memory_order_relaxed); }
+unsigned hostclock::frameRate() { return g_rate.load(std::memory_order_relaxed); }
+void hostclock::holdVideoRate() { g_videoVBlanks.store(60u, std::memory_order_relaxed); }
+
+unsigned hostclock::nextFrameRate()
+{
+    const unsigned video = g_videoVBlanks.load(std::memory_order_relaxed);
+    if (video)
+        g_videoVBlanks.store(video - 1u, std::memory_order_relaxed);
+    const unsigned rate = video || speedPercent() > 100u ? 60u : g_wantedRate.load(std::memory_order_relaxed);
+    g_rate.store(rate, std::memory_order_relaxed);
+    return rate;
+}
 
 void hostclock::setSpeedPercent(unsigned speed)
 {

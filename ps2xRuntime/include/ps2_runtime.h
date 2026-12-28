@@ -328,6 +328,21 @@ public:
     [[nodiscard]] bool setGameScanoutPolicy(GSScanoutPolicy policy);
     void filterPadInput(ps2_pad::ReadApi api, int port, int slot, ps2_pad::Payload payload);
 
+    // Game profile renderer hooks (runtime/ps2_game_extensions.h). The provider is set from the override;
+    // the filter and fog may also change while the game runs.
+    [[nodiscard]] bool setGameTextureProvider(std::shared_ptr<GSTextureProvider> provider);
+    void setGameDrawFilter(GSDrawFilter filter) { m_gs.setGameDrawFilter(std::move(filter)); }
+    void setGameFogDisabled(bool disabled) { m_gs.setGameFogDisabled(disabled); }
+
+    // A tab of the profile's own in the settings window (F10); draw uses Dear ImGui.
+    struct GameMenu
+    {
+        std::string title;
+        std::function<void()> draw;
+    };
+    [[nodiscard]] bool setGameMenu(GameMenu menu);
+    [[nodiscard]] const GameMenu &gameMenu() const noexcept { return m_gameMenu; }
+
     enum class GuestBranchKind
     {
         DirectJump,
@@ -583,6 +598,7 @@ private:
     std::string m_gameStorageKey;
     OverlayResolver m_overlayResolver;
     PadInputFilter m_padInputFilter;
+    GameMenu m_gameMenu;
     PS2Vfs m_vfs;
     VU1Interpreter m_vu0{VU1Interpreter::Unit::VU0};
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};

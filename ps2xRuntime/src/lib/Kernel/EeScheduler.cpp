@@ -1998,12 +1998,14 @@ void EeScheduler::processDueDeadlines()
                 // backlog of past deadlines that fire back-to-back once the load drops, running
                 // the game faster than real time until the debt is repaid.
                 const auto now = std::chrono::steady_clock::now();
-                const auto period = hostclock::atGuestSpeed(kVBlankPeriod);
+                const unsigned rate = hostclock::nextFrameRate();
+                const uint64_t micros = rate <= 60u ? 16667u : 1000000u / rate;
+                const auto period = hostclock::atGuestSpeed(std::chrono::microseconds(micros));
                 const auto hostBase = (now - scheduled.hostDeadline > period) ? now : scheduled.hostDeadline;
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                               hostBase + hostclock::atGuestSpeed(kVBlankDuration),
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
-                scheduleEvent(scheduled.deadlineCycle + kVBlankPeriodCycles,
+                scheduleEvent(scheduled.deadlineCycle + microsecondsToEeCycles(micros),
                               hostBase + period,
                               EeEvent{EeEventType::VBlankStart, 0, 0});
             }

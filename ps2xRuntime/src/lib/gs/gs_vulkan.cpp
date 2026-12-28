@@ -152,6 +152,9 @@ struct GSVulkanBackend::Impl
     RegisterState initialRegisters{};
     int scale = 1;
     int textureFilter = 0;
+    GSDrawFilter drawFilter;
+    bool fogDisabled = false;
+    std::shared_ptr<GSTextureProvider> textureProvider;
     ps2host::Presentation presentation;
     bool profile = false, measurePasses = false;
 
@@ -244,6 +247,7 @@ struct GSVulkanBackend::Impl
         gs.write_register(RegisterAddr::COLCLAMP, uint64_t{1});
         initialRegisters = gs.get_register_state();
         textureDirectory = textures.directory;
+        textureProvider = textures.provider;
         if (optionEnabled("PS2X_VK_OPACITY_PROOF"))
         {
             textureMemory = std::make_unique<GSTextureMemory>(vram, true);
@@ -274,7 +278,7 @@ struct GSVulkanBackend::Impl
                 gs.set_texture_watch(textureMemory.get());
             }
             if (!texturePack)
-                texturePack = std::make_unique<GSTexturePack>(textureDirectory, *textureMemory);
+                texturePack = std::make_unique<GSTexturePack>(textureDirectory, *textureMemory, textureProvider);
             const bool configured = texturePack->setModes(replace, dump);
             if (texturePack->active())
                 gs.set_texture_replacement_interface(texturePack.get());
@@ -373,12 +377,32 @@ struct GSVulkanBackend::Impl
         }
     }
 
+    static bool filterDraw(void *user, const RegisterState &r)
+    {
+        const auto &c = r.ctx[r.prim.desc.CTXT];
+        GSDrawInfo info{};
+        info.textured = r.prim.desc.TME != 0;
+        info.blend = r.prim.desc.ABE != 0;
+        info.fbp = uint32_t(c.frame.desc.FBP);
+        info.fbw = uint32_t(c.frame.desc.FBW);
+        info.fbpsm = uint32_t(c.frame.desc.PSM);
+        info.fbmask = uint32_t(c.frame.desc.FBMSK);
+        info.tbp = uint32_t(c.tex0.desc.TBP0);
+        info.tbw = uint32_t(c.tex0.desc.TBW);
+        info.tpsm = uint32_t(c.tex0.desc.PSM);
+        info.tw = uint32_t(c.tex0.desc.TW);
+        info.th = uint32_t(c.tex0.desc.TH);
+        info.alpha = uint32_t(c.alpha.bits) & 0xffu;
+        info.test = uint32_t(c.test.bits) & 0xfffffu;
+        return static_cast<Impl *>(user)->drawFilter(info);
+    }
+
     void applyHacks()
     {
         Hacks hacks{};
         hacks.force_bilinear = hacks.smooth_sprites = textureFilter != 0;
         hacks.bicubic = textureFilter == 2;
-        hacks.disable_fog = optionEnabled("PS2X_VK_DISABLE_FOG");
+        hacks.disable_fog = fogDisabled || optionEnabled("PS2X_VK_DISABLE_FOG");
         hacks.single_sample_display_pages[0] = appliedPages[0];
         hacks.single_sample_display_pages[1] = appliedPages[1];
         hacks.disable_opacity_proof = !optionEnabled("PS2X_VK_OPACITY_PROOF");
@@ -774,6 +798,29 @@ void GSVulkanBackend::setScale(int scale)
         impl->displayPages = {};
         impl->appliedPages = {};
         impl->applyHacks();
+    }});
+}
+
+void GSVulkanBackend::setDrawFilter(GSDrawFilter filter)
+{
+    auto *impl = m_impl.get();
+    impl->enqueue({[impl, filter = std::move(filter)]
+    {
+        impl->drawFilter = filter;
+        impl->gs.set_draw_filter(impl->drawFilter ? &Impl::filterDraw : nullptr, impl);
+    }});
+}
+
+void GSVulkanBackend::setFogDisabled(bool disabled)
+{
+    auto *impl = m_impl.get();
+    impl->enqueue({[impl, disabled]
+    {
+        if (impl->fogDisabled != disabled)
+        {
+            impl->fogDisabled = disabled;
+            impl->applyHacks();
+        }
     }});
 }
 

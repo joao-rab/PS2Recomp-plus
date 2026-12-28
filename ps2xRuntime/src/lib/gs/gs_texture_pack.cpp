@@ -41,6 +41,7 @@ namespace
     constexpr size_t kTextureKeys = 8192;
     constexpr size_t kDumpNames = 65536;
     constexpr size_t kDumpJobs = 64;
+    constexpr size_t kProvidedImages = 6;
     constexpr uint32_t kOldColorComponentBit = 1u << 14u;
 
     struct TextureFormat
@@ -610,6 +611,55 @@ struct GSTexturePack::Impl
         return entry.image;
     }
 
+    // The game's own textures (see GSTextureProvider), the last few kept.
+    Vulkan::ImageHandle provided(const GSTextureSource &source, const GSTextureMemory::Address &address,
+                                 uint32_t levels, Vulkan::Device &device)
+    {
+        const uint64_t revision = provider->revision();
+        for (const auto &kept : made)
+            if (kept.hash == source.hash && kept.palette == source.paletteHash && kept.revision == revision)
+                return kept.image;
+        std::vector<uint8_t> indices(size_t(source.width) * source.height);
+        for (uint32_t y = 0; y < source.height; ++y)
+            for (uint32_t x = 0; x < source.width; ++x)
+            {
+                const auto pixel = memory.texel(address, x, y);
+                if (!pixel)
+                    return {};
+                indices[size_t(y) * source.width + x] = static_cast<uint8_t>(*pixel);
+            }
+        GSGameImage out;
+        const uint32_t maxSize = device.get_gpu_properties().limits.maxImageDimension2D;
+        if (!provider->make(source, indices, out) || !out.width || !out.height || out.width > maxSize ||
+            out.height > maxSize || out.rgba.size() != size_t(out.width) * out.height * 4u)
+            return {};
+        std::vector<Texture> mipmaps;
+        mipmaps.push_back({out.width, out.height, std::vector<uint32_t>(size_t(out.width) * out.height)});
+        std::memcpy(mipmaps.back().pixels.data(), out.rgba.data(), out.rgba.size());
+        while (mipmaps.size() < levels && (mipmaps.back().width > 1u || mipmaps.back().height > 1u))
+            mipmaps.push_back(downsample(mipmaps.back()));
+        std::vector<Vulkan::ImageInitialData> initial;
+        for (const auto &mip : mipmaps)
+            initial.push_back({mip.pixels.data(), 0, 0});
+        auto info = Vulkan::ImageCreateInfo::immutable_2d_image(out.width, out.height, VK_FORMAT_R8G8B8A8_UNORM);
+        info.levels = static_cast<uint32_t>(mipmaps.size());
+        auto image = device.create_image(info, initial.data());
+        if (!image)
+            return {};
+        if (made.size() >= kProvidedImages)
+            made.pop_front();
+        made.push_back({source.hash, source.paletteHash, revision, image});
+        return image;
+    }
+
+    struct Provided
+    {
+        uint64_t hash, palette, revision;
+        Vulkan::ImageHandle image;
+    };
+    std::shared_ptr<GSTextureProvider> provider;
+    std::deque<Provided> made;
+
     const fs::path root;
     GSTextureMemory &memory;
     bool indexed = false, replaceEnabled = false, dumpEnabled = false;
@@ -630,14 +680,17 @@ struct GSTexturePack::Impl
     std::thread worker;
 };
 
-GSTexturePack::GSTexturePack(fs::path root, GSTextureMemory &memory)
-    : m_impl(std::make_unique<Impl>(std::move(root), memory)) {}
+GSTexturePack::GSTexturePack(fs::path root, GSTextureMemory &memory, std::shared_ptr<GSTextureProvider> provider)
+    : m_impl(std::make_unique<Impl>(std::move(root), memory))
+{
+    m_impl->provider = std::move(provider);
+}
 GSTexturePack::~GSTexturePack() = default;
 bool GSTexturePack::setModes(bool replace, bool dump) { return m_impl->setModes(replace, dump); }
 
 bool GSTexturePack::active() const
 {
-    return m_impl->dumpEnabled || (m_impl->replaceEnabled && !m_impl->files.empty());
+    return m_impl->dumpEnabled || (m_impl->replaceEnabled && (!m_impl->files.empty() || m_impl->provider));
 }
 
 Vulkan::ImageHandle GSTexturePack::replace(const ParallelGS::TextureDescriptor &desc, uint64_t tex0,
@@ -685,6 +738,26 @@ Vulkan::ImageHandle GSTexturePack::replace(const ParallelGS::TextureDescriptor &
     if (key.alpha)
         formatBits |= ((texa & 255u) << 15u) | (((texa >> 15u) & 1u) << 23u) | (((texa >> 32u) & 255u) << 24u);
     const auto name = textureName(*hash, paletteHash, x.size, y.size, formatBits);
+    // A file with this name wins; otherwise the game's profile may make the texture. Those are not dumped.
+    if (m_impl->provider && paletteHash && !x.size && !y.size && !m_impl->files.contains(name))
+    {
+        const GSTextureSource source{*hash, *paletteHash, width, height,
+                                     std::span<const uint32_t>(palette).first(paletteSize), m_impl->root};
+        if (m_impl->provider->claims(source))
+        {
+            if (!m_impl->replaceEnabled)
+                return {};
+            try
+            {
+                return m_impl->provided(source, address, desc.rect.levels, device);
+            }
+            catch (const std::exception &error)
+            {
+                std::fprintf(stderr, "[texture-pack] Game texture failed: %s\n", error.what());
+                return {};
+            }
+        }
+    }
     if (m_impl->dumpEnabled)
         m_impl->dump(name, key, address, std::span<const uint32_t>(palette).first(paletteSize));
 
@@ -703,4 +776,24 @@ Vulkan::ImageHandle GSTexturePack::replace(const ParallelGS::TextureDescriptor &
         return {};
     }
 }
+
+bool loadGamePng(const std::filesystem::path &path, GSGameImage &out)
+{
+    const Texture texture = decodePng(path);
+    if (texture.pixels.empty())
+        return false;
+    out.width = texture.width;
+    out.height = texture.height;
+    out.rgba.resize(texture.pixels.size() * 4u);
+    std::memcpy(out.rgba.data(), texture.pixels.data(), out.rgba.size());
+    return true;
+}
+
+uint64_t gameTextureHash(std::span<const uint8_t> bytes) { return XXH3_64bits(bytes.data(), bytes.size()); }
+#else
+#include "runtime/ps2_game_extensions.h"
+
+// Without the Vulkan renderer no provider is ever called.
+bool loadGamePng(const std::filesystem::path &, GSGameImage &) { return false; }
+uint64_t gameTextureHash(std::span<const uint8_t>) { return 0; }
 #endif

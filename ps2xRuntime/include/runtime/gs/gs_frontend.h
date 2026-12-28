@@ -12,6 +12,7 @@
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_texture_options.h"
 #include "runtime/ps2_host_settings.h"
+#include "runtime/ps2_game_extensions.h"
 
 class GSVulkanBackend;
 struct SDL_Window;
@@ -129,6 +130,10 @@ public:
     bool readFinalFrame(std::vector<uint8_t> &pixels, uint32_t &width, uint32_t &height);
     bool setVulkanScale(int scale);
     bool setVulkanTextureFilter(int filter);
+    // Game profile hooks, kept for the renderer whenever it starts. Vulkan only.
+    void setGameDrawFilter(GSDrawFilter filter);
+    void setGameFogDisabled(bool disabled);
+    void setGameTextureProvider(std::shared_ptr<GSTextureProvider> provider);
     void setPresentationOptions(ps2host::Presentation options);
     void setScanoutPolicy(GSScanoutPolicy policy);
     [[nodiscard]] GSScanoutPolicy scanoutPolicy() const;
@@ -273,6 +278,9 @@ private:
 
     std::unique_ptr<GSRasterBackend> m_backend;
     std::unique_ptr<GSVulkanBackend> m_vulkan;
+    GSDrawFilter m_drawFilter;
+    bool m_fogDisabled = false;
+    std::shared_ptr<GSTextureProvider> m_textureProvider;
 };
 
 #endif

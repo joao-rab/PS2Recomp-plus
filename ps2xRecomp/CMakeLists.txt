@@ -99,6 +99,8 @@ PUBLIC
 
 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../ps2xRuntime/include
+    # the runtime headers include the IOP state archive
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/include
 )
 
 target_link_libraries(ps2_recomp_lib
