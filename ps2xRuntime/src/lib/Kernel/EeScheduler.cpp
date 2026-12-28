@@ -160,12 +160,30 @@ void EeScheduler::run()
 {
     assertExecutor();
     m_running.store(true, std::memory_order_release);
+    bool wasPaused = false;
 
     while (!m_stopRequested.load(std::memory_order_acquire))
     {
         m_stateWake.exchange(false, std::memory_order_acq_rel);
         if (m_runtime.saveStates().machineJobPending())
             m_runtime.saveStates().service();
+
+        if (hostPaused())
+        {
+            wasPaused = true;
+            std::unique_lock lock(m_eventMutex);
+            m_eventCv.wait_for(lock, std::chrono::milliseconds(20), [this]
+            {
+                return !hostPaused() || m_stateWake.load(std::memory_order_acquire) ||
+                       m_stopRequested.load(std::memory_order_acquire);
+            });
+            continue;
+        }
+        if (wasPaused)
+        {
+            rebaseStateDeadlines();
+            wasPaused = false;
+        }
         processPendingEvents();
         if (m_stopRequested.load(std::memory_order_acquire))
         {
@@ -420,6 +438,16 @@ void EeScheduler::requestStop()
     m_eventCv.notify_all();
 }
 
+void EeScheduler::setHostPaused(bool paused)
+{
+    {
+        std::lock_guard lock(m_eventMutex);
+        if (m_hostPaused.exchange(paused, std::memory_order_acq_rel) == paused)
+            return;
+    }
+    m_eventCv.notify_one();
+}
+
 void EeScheduler::wakeForState()
 {
     {
@@ -454,7 +482,8 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
     }
 
     if (m_checkpointPending.load(std::memory_order_acquire) ||
-        m_stateWake.load(std::memory_order_acquire) || m_stopRequested.load(std::memory_order_acquire))
+        m_stateWake.load(std::memory_order_acquire) || hostPaused() ||
+        m_stopRequested.load(std::memory_order_acquire))
     {
         return true;
     }
@@ -2132,7 +2161,7 @@ void EeScheduler::waitForEvent()
     if (m_deadlines.empty() && !hasTimerDeadline)
     {
         m_eventCv.wait(lock, [this]()
-                       { return !m_events.empty() || m_stateWake.load(std::memory_order_acquire) ||
+                       { return !m_events.empty() || hostPaused() || m_stateWake.load(std::memory_order_acquire) ||
                                 m_stopRequested.load(std::memory_order_acquire); });
         return;
     }
@@ -2164,7 +2193,7 @@ void EeScheduler::waitForEvent()
     }
 
     const bool signaled = hostclock::waitUntil(m_eventCv, lock, hostDeadline, [this]()
-                                               { return !m_events.empty() || m_stateWake.load(std::memory_order_acquire) ||
+                                               { return !m_events.empty() || hostPaused() || m_stateWake.load(std::memory_order_acquire) ||
                                                         m_stopRequested.load(std::memory_order_acquire); });
     if (!signaled)
     {

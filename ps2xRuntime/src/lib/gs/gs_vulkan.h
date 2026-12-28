@@ -2,6 +2,7 @@
 
 #include "runtime/gs/gs_types.h"
 #include "runtime/gs/gs_texture_options.h"
+#include "runtime/ps2_host_settings.h"
 
 #include <cstdint>
 #include <memory>
@@ -27,6 +28,8 @@ public:
     void queueVBlank(const GSPresentationRequest &request);
     void finish();
     void setScale(int scale);
+    void setTextureFilter(int filter);
+    void setPresentationOptions(ps2host::Presentation options);
     void resetRegisters();
 
     uint32_t readFifo(uint8_t *destination, uint32_t size);

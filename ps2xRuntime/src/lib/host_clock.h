@@ -11,6 +11,8 @@ namespace hostclock
 
     unsigned speedPercent();
     unsigned volumePercent();
+    void setSpeedPercent(unsigned speed);
+    void setVolumePercent(unsigned volume);
     void sleepFor(std::chrono::nanoseconds duration);
 
     template <typename Rep, typename Period>

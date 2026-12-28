@@ -10,6 +10,7 @@
 
 #include "runtime/gs/gs_backend.h"
 #include "runtime/gs/gs_texture_options.h"
+#include "runtime/ps2_host_settings.h"
 
 class GSVulkanBackend;
 struct SDL_Window;
@@ -121,6 +122,8 @@ public:
     [[nodiscard]] bool usesVulkanRenderer() const;
     void queueVBlank();
     bool setVulkanScale(int scale);
+    bool setVulkanTextureFilter(int filter);
+    void setPresentationOptions(ps2host::Presentation options);
     void setScanoutPolicy(GSScanoutPolicy policy);
     [[nodiscard]] GSScanoutPolicy scanoutPolicy() const;
 

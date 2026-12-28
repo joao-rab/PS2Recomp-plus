@@ -150,6 +150,7 @@ struct GSVulkanBackend::Impl
     RegisterState initialRegisters{};
     int scale = 1;
     int textureFilter = 0;
+    ps2host::Presentation presentation;
     bool profile = false, measurePasses = false;
 
     Vulkan::BufferHandle readback;
@@ -531,7 +532,7 @@ struct GSVulkanBackend::Impl
                                 now - lastPresent >= std::chrono::milliseconds(15)))
             {
                 lastPresent = now;
-                presenter->present(*frame.image);
+                presenter->present(*frame.image, presentation);
             }
             return;
         }
@@ -773,6 +774,26 @@ void GSVulkanBackend::setScale(int scale)
     }});
 }
 
+void GSVulkanBackend::setTextureFilter(int filter)
+{
+    auto *impl = m_impl.get();
+    impl->enqueue({[impl, filter]
+    {
+        if (impl->textureFilter != filter)
+        {
+            impl->gs.invalidate_all_cached_textures();
+            impl->textureFilter = filter;
+            impl->applyHacks();
+        }
+    }});
+}
+
+void GSVulkanBackend::setPresentationOptions(ps2host::Presentation options)
+{
+    auto *impl = m_impl.get();
+    impl->enqueue({[impl, options] { impl->presentation = options; }});
+}
+
 void GSVulkanBackend::resetRegisters()
 {
     m_impl->call([&]
@@ -903,6 +924,8 @@ void GSVulkanBackend::queueVBlank(const GSPresentationRequest &) {}
 void GSVulkanBackend::finish() {}
 void GSVulkanBackend::resetRegisters() {}
 void GSVulkanBackend::setScale(int) {}
+void GSVulkanBackend::setTextureFilter(int) {}
+void GSVulkanBackend::setPresentationOptions(ps2host::Presentation) {}
 uint32_t GSVulkanBackend::readFifo(uint8_t *, uint32_t) { return 0; }
 void GSVulkanBackend::snapshotVram(std::vector<uint8_t> &out) { out.clear(); }
 uint32_t GSVulkanBackend::readPixel(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) { return 0; }

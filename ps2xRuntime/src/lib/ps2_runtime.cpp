@@ -850,6 +850,11 @@ bool PS2Runtime::initialize(const char *title)
 {
     try
     {
+        m_hostSettingsPath = ps2host::settingsPath();
+        std::string settingsError;
+        if (!ps2host::load(m_hostSettings, m_hostSettingsPath, settingsError))
+            std::cerr << "[settings] " << settingsError << '\n';
+        ps2host::applyEnvironment(m_hostSettings);
         if (!m_memory.initialize())
         {
             std::cerr << "Failed to initialize PS2 memory" << std::endl;
@@ -864,17 +869,16 @@ bool PS2Runtime::initialize(const char *title)
 #if defined(PLATFORM_VITA)
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
 #else
-        const char *host = std::getenv("PS2X_HOST");
-        if (host && std::strcmp(host, "sdl") == 0)
+        const int width = m_hostSettings.width > 0 ? m_hostSettings.width : HOST_WINDOW_WIDTH;
+        const int height = m_hostSettings.height > 0 ? m_hostSettings.height : HOST_WINDOW_HEIGHT;
+        if (m_hostSettings.host == ps2host::WindowHost::Sdl)
         {
-            const char *renderer = std::getenv("PS2X_GS");
 #if defined(PS2X_HAVE_VULKAN_GS)
-            const bool native = renderer && std::strcmp(renderer, "vulkan") == 0;
+            const bool native = m_hostSettings.backend == ps2host::Backend::Vulkan;
 #else
-            (void)renderer;
             constexpr bool native = false;
 #endif
-            m_sdlHost = SdlHost::create(title, HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, native);
+            m_sdlHost = SdlHost::create(title, width, height, native);
             if (!m_sdlHost)
                 std::cerr << "[sdl] Desktop host unavailable, using raylib" << std::endl;
         }
@@ -882,7 +886,14 @@ bool PS2Runtime::initialize(const char *title)
         if (!m_sdlHost)
         {
             SetConfigFlags(FLAG_WINDOW_RESIZABLE);
-            InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title);
+            InitWindow(width, height, title);
+        }
+        if (m_hostSettings.rememberPosition)
+        {
+            if (m_sdlHost)
+                m_sdlHost->setWindowPosition(m_hostSettings.x, m_hostSettings.y);
+            else if (IsWindowReady())
+                SetWindowPosition(m_hostSettings.x, m_hostSettings.y);
         }
         InitAudioDevice();
         m_audioBackend.setAudioReady(IsAudioDeviceReady());
@@ -891,6 +902,7 @@ bool PS2Runtime::initialize(const char *title)
             return false;
         if (!m_sdlHost)
             SetTargetFPS(60);
+        applyHostSettings();
         if (!m_sdlHost && m_debugUiInitCallback)
         {
             m_debugUiInitCallback(*this, m_debugUiUserData);
@@ -2690,6 +2702,76 @@ void PS2Runtime::HandleIntegerOverflow(R5900Context *ctx)
     raiseCop0Exception(ctx, EXCEPTION_INTEGER_OVERFLOW);
 }
 
+void PS2Runtime::selectStateSlot(unsigned slot) noexcept
+{
+    if (slot < SaveStateManager::Slots)
+        m_stateSlot = slot;
+}
+
+void PS2Runtime::toggleFastForward()
+{
+    m_fastForward = !m_fastForward;
+    hostclock::setSpeedPercent(unsigned(m_fastForward ? m_hostSettings.fastSpeed : m_hostSettings.speed));
+}
+
+void PS2Runtime::applyHostSettings()
+{
+    const auto &next = m_hostSettings;
+    const auto &old = m_appliedHostSettings;
+    hostclock::setSpeedPercent(unsigned(m_fastForward ? next.fastSpeed : next.speed));
+    hostclock::setVolumePercent(next.mute ? 0u : unsigned(next.volume));
+    m_saveStates->setKeepBackup(next.stateBackup);
+    if (!m_settingsApplied || next.scale != old.scale)
+        m_gs.setVulkanScale(next.scale);
+    if (!m_settingsApplied || next.textureFilter != old.textureFilter)
+        m_gs.setVulkanTextureFilter(next.textureFilter);
+    if (!m_settingsApplied || next.present != old.present)
+        m_gs.setPresentationOptions(next.present);
+    if (m_settingsApplied && (next.textureReplace != old.textureReplace || next.textureDump != old.textureDump))
+        m_gs.setTexturePackModes(next.textureReplace, next.textureDump);
+
+    if (m_sdlHost)
+        m_sdlHost->configure(next);
+#if !defined(PLATFORM_VITA) && !defined(__ANDROID__)
+    else if (IsWindowReady())
+    {
+        if (next.fullscreen != IsWindowFullscreen())
+            ToggleFullscreen();
+        if (!next.fullscreen && next.width > 0 && next.height > 0 &&
+            (!m_settingsApplied || next.width != old.width || next.height != old.height))
+            SetWindowSize(next.width, next.height);
+        if (next.present.sync == ps2host::Sync::Off)
+            ClearWindowState(FLAG_VSYNC_HINT);
+        else
+            SetWindowState(FLAG_VSYNC_HINT);
+    }
+#endif
+    m_appliedHostSettings = next;
+    m_settingsApplied = true;
+}
+
+void PS2Runtime::saveHostSettings()
+{
+    if (m_hostSettings.rememberPosition)
+    {
+        if (m_sdlHost)
+            m_sdlHost->rememberWindow(m_hostSettings);
+#if !defined(PLATFORM_VITA) && !defined(__ANDROID__)
+        else if (IsWindowReady() && !IsWindowFullscreen() && !IsWindowMaximized() && !IsWindowMinimized())
+        {
+            const auto position = GetWindowPosition();
+            m_hostSettings.x = int(position.x);
+            m_hostSettings.y = int(position.y);
+            m_hostSettings.width = GetScreenWidth();
+            m_hostSettings.height = GetScreenHeight();
+        }
+#endif
+    }
+    std::string error;
+    if (!ps2host::save(m_hostSettings, m_hostSettingsPath, error))
+        std::cerr << "[settings] " << error << '\n';
+}
+
 void PS2Runtime::run()
 {
     m_stopRequested.store(false, std::memory_order_relaxed);
@@ -2721,21 +2803,14 @@ void PS2Runtime::run()
 
     std::atomic<bool> gameThreadFinished{false};
 
-    const char *renderer = std::getenv("PS2X_GS");
-    const bool wantsVulkan = renderer && std::strcmp(renderer, "vulkan") == 0;
-    const auto enabled = [](const char *name)
-    {
-        const char *value = std::getenv(name);
-        return value && std::strcmp(value, "1") == 0;
-    };
+    const bool wantsVulkan = m_hostSettings.backend == ps2host::Backend::Vulkan;
     GSTexturePackOptions textures;
     if (!gameStorageKey().empty())
     {
-        const char *root = std::getenv("PS2X_TEXTURE_ROOT");
-        textures.directory = std::filesystem::path(root && *root ? root : "textures") / gameStorageKey();
+        textures.directory = std::filesystem::path(m_hostSettings.textureRoot) / gameStorageKey();
     }
-    textures.replace = enabled("PS2X_TEXTURE_REPLACE");
-    textures.dump = enabled("PS2X_TEXTURE_DUMP");
+    textures.replace = m_hostSettings.textureReplace;
+    textures.dump = m_hostSettings.textureDump;
     if (textures.directory.empty() && (textures.replace || textures.dump))
         std::cerr << "[texture-pack] No game storage key is available" << std::endl;
 
@@ -2766,6 +2841,8 @@ void PS2Runtime::run()
         }
     }
 
+    m_settingsApplied = false;
+    applyHostSettings();
     m_saveStates->begin();
     std::thread gameThread([&]()
                            {
@@ -2788,18 +2865,17 @@ void PS2Runtime::run()
         }
         gameThreadFinished.store(true, std::memory_order_release); });
 
-    unsigned stateSlot = 0;
     const auto handleStateShortcuts = [&](uint8_t shortcuts)
     {
         if (shortcuts & SdlHost::NextSlot)
         {
-            stateSlot = (stateSlot + 1u) % SaveStateManager::Slots;
-            std::cout << "[save-state] Selected slot " << stateSlot + 1u << '\n';
+            m_stateSlot = (m_stateSlot + 1u) % SaveStateManager::Slots;
+            std::cout << "[save-state] Selected slot " << m_stateSlot + 1u << '\n';
         }
         if (shortcuts & SdlHost::SaveSlot)
-            m_saveStates->save(stateSlot);
+            m_saveStates->save(m_stateSlot);
         else if (shortcuts & SdlHost::LoadSlot)
-            m_saveStates->load(stateSlot);
+            m_saveStates->load(m_stateSlot);
     };
 
     const auto reportStateResult = [&]
@@ -2836,6 +2912,9 @@ void PS2Runtime::run()
             if (!m_sdlHost->pump())
                 break;
             handleStateShortcuts(m_sdlHost->takeStateShortcuts());
+            if (m_sdlHost->takeFastRequest())
+                toggleFastForward();
+            m_eeScheduler->setHostPaused(m_hostSettings.pauseUnfocused && !m_sdlHost->hasFocus());
             if (nativeVulkan)
             {
                 uint32_t width = 0, height = 0;
@@ -2864,6 +2943,9 @@ void PS2Runtime::run()
             continue;
         }
 
+        if (IsKeyPressed(KEY_F5))
+            toggleFastForward();
+        m_eeScheduler->setHostPaused(m_hostSettings.pauseUnfocused && !IsWindowFocused());
         handleStateShortcuts((IsKeyPressed(KEY_F2) ? SdlHost::SaveSlot : 0u) |
                              (IsKeyPressed(KEY_F3) ? SdlHost::NextSlot : 0u) |
                              (IsKeyPressed(KEY_F4) ? SdlHost::LoadSlot : 0u));
@@ -2909,16 +2991,13 @@ void PS2Runtime::run()
         const float srcHeight = static_cast<float>(std::max<uint32_t>(1u, presentHeight));
         const float screenWidth = static_cast<float>(GetScreenWidth());
         const float screenHeight = static_cast<float>(GetScreenHeight());
-        const float scale = std::min(screenWidth / srcWidth, screenHeight / srcHeight);
-        const float dstWidth = srcWidth * scale;
-        const float dstHeight = srcHeight * scale;
+        const auto fit = ps2host::fit(screenWidth, screenHeight, srcWidth, srcHeight, m_hostSettings.present.aspect);
+        SetTextureFilter(frameTex, m_hostSettings.present.sharp ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
         const Rectangle srcRect{0.0f, 0.0f, srcWidth, srcHeight};
-        const Rectangle dstRect{
-            (screenWidth - dstWidth) * 0.5f,
-            (screenHeight - dstHeight) * 0.5f,
-            dstWidth,
-            dstHeight};
+        const Rectangle dstRect{fit.x, fit.y, fit.width, fit.height};
         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
+        if (m_hostSettings.showFps)
+            DrawFPS(12, 12);
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);

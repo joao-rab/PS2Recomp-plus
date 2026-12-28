@@ -1,5 +1,7 @@
 #pragma once
 
+#include "runtime/ps2_host_settings.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -16,6 +18,12 @@ public:
     enum StateShortcut : uint8_t { SaveSlot = 1u, NextSlot = 2u, LoadSlot = 4u };
     uint8_t takeStateShortcuts();
 
+    void configure(const ps2host::Settings &settings);
+    void rememberWindow(ps2host::Settings &settings) const;
+    void setWindowPosition(int x, int y);
+    [[nodiscard]] bool hasFocus() const;
+    [[nodiscard]] bool takeMenuRequest();
+    [[nodiscard]] bool takeFastRequest();
     bool usePixelPresentation();
     bool pump();
     void present(const uint8_t *rgba, uint32_t width, uint32_t height);

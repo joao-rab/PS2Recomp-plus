@@ -332,14 +332,12 @@ void SaveStateManager::begin()
     if (state.runtime.gameStorageKey().empty() || !state.identity.backend)
         return;
 
-    const char *base = std::getenv("PS2X_STATE_ROOT");
     try
     {
-        state.directory = fs::absolute(fs::path(base && *base ? base : "states") / state.runtime.gameStorageKey());
+        const auto &settings = state.runtime.hostSettings();
+        state.directory = fs::absolute(fs::path(settings.stateRoot) / state.runtime.gameStorageKey());
         state.closing = false;
-        const char *backup = std::getenv("PS2X_STATE_BACKUP");
-        if (backup)
-            state.keepBackup = std::strcmp(backup, "1") == 0;
+        state.keepBackup = settings.stateBackup;
         state.worker = std::thread([impl = m_impl.get()] { impl->diskWork(); });
         state.active = true;
     }

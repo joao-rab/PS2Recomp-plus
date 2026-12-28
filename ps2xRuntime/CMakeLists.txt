@@ -391,6 +391,7 @@ add_library(ps2_runtime STATIC
     src/lib/gs/gs_texture_pack.cpp
     src/lib/host_clock.cpp
     src/lib/host/sdl_host.cpp
+    src/lib/host/ps2_host_settings.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
     src/lib/ps2_ipu.cpp

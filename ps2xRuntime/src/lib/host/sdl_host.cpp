@@ -55,6 +55,9 @@ struct SdlHost::Impl
     bool videoReady = false, gamepadReady = false, vulkan = false;
     bool dirty = true;
     uint8_t stateShortcuts = 0;
+    bool menuRequested = false, fastRequested = false;
+    ps2host::Input inputMap;
+    ps2host::Presentation presentation;
     std::array<SDL_Gamepad *, kPortCount> gamepads{};
     std::mutex inputMutex;
     std::array<PadSample, kPortCount> input{};
@@ -179,6 +182,53 @@ std::unique_ptr<SdlHost> SdlHost::create(const char *title, int width, int heigh
     return std::unique_ptr<SdlHost>(new SdlHost(std::move(impl)));
 }
 
+void SdlHost::configure(const ps2host::Settings &settings)
+{
+    auto &host = *m_impl;
+    const bool fullscreen = (SDL_GetWindowFlags(host.window) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (fullscreen != settings.fullscreen)
+        SDL_SetWindowFullscreen(host.window, settings.fullscreen);
+
+    if (!settings.fullscreen && settings.width > 0 && settings.height > 0)
+    {
+        int width = 0, height = 0;
+        SDL_GetWindowSize(host.window, &width, &height);
+        if (width != settings.width || height != settings.height)
+            SDL_SetWindowSize(host.window, settings.width, settings.height);
+    }
+    host.inputMap = settings.input;
+    host.presentation = settings.present;
+    if (host.renderer)
+        SDL_SetRenderVSync(host.renderer, settings.present.sync == ps2host::Sync::Off ? 0 : 1);
+    if (host.texture)
+        SDL_SetTextureScaleMode(host.texture, settings.present.sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+    host.dirty = true;
+}
+
+void SdlHost::rememberWindow(ps2host::Settings &settings) const
+{
+    const auto flags = SDL_GetWindowFlags(m_impl->window);
+    if (flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED | SDL_WINDOW_MINIMIZED))
+        return;
+    SDL_GetWindowSize(m_impl->window, &settings.width, &settings.height);
+    SDL_GetWindowPosition(m_impl->window, &settings.x, &settings.y);
+}
+
+void SdlHost::setWindowPosition(int x, int y)
+{
+    const SDL_Point point{x, y};
+    if (SDL_GetDisplayForPoint(&point))
+        SDL_SetWindowPosition(m_impl->window, x, y);
+}
+
+bool SdlHost::hasFocus() const
+{
+    return SDL_GetKeyboardFocus() == m_impl->window;
+}
+
+bool SdlHost::takeMenuRequest() { return std::exchange(m_impl->menuRequested, false); }
+bool SdlHost::takeFastRequest() { return std::exchange(m_impl->fastRequested, false); }
+
 SDL_Window *SdlHost::vulkanWindow() const
 {
     return m_impl->vulkan ? m_impl->window : nullptr;
@@ -236,8 +286,12 @@ bool SdlHost::pump()
         if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || event.type == SDL_EVENT_WINDOW_EXPOSED ||
             event.type == SDL_EVENT_WINDOW_RESTORED)
             m_impl->dirty = true;
-        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.windowID == SDL_GetWindowID(m_impl->window))
         {
+            if (event.key.scancode == SDL_SCANCODE_F10)
+                m_impl->menuRequested = true;
+            if (event.key.scancode == SDL_SCANCODE_F5)
+                m_impl->fastRequested = true;
             if (event.key.scancode == SDL_SCANCODE_F2)
                 m_impl->stateShortcuts |= SaveSlot;
             if (event.key.scancode == SDL_SCANCODE_F3)
@@ -347,7 +401,7 @@ void SdlHost::present(const uint8_t *rgba, uint32_t width, uint32_t height)
                 host.texture = texture;
                 host.textureWidth = width;
                 host.textureHeight = height;
-                SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_LINEAR);
+                SDL_SetTextureScaleMode(texture, host.presentation.sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
             }
         }
         if (host.texture && width == host.textureWidth && height == host.textureHeight)
@@ -358,9 +412,9 @@ void SdlHost::present(const uint8_t *rgba, uint32_t width, uint32_t height)
     SDL_RenderClear(host.renderer);
     if (host.texture)
     {
-        const float scale = std::min(float(outputWidth) / host.textureWidth, float(outputHeight) / host.textureHeight);
-        const float w = host.textureWidth * scale, h = host.textureHeight * scale;
-        const SDL_FRect dest{(outputWidth - w) * 0.5f, (outputHeight - h) * 0.5f, w, h};
+        const auto fit = ps2host::fit(float(outputWidth), float(outputHeight), float(host.textureWidth),
+                                      float(host.textureHeight), host.presentation.aspect);
+        const SDL_FRect dest{fit.x, fit.y, fit.width, fit.height};
         SDL_RenderTexture(host.renderer, host.texture, nullptr, &dest);
     }
     SDL_RenderPresent(host.renderer);
@@ -373,6 +427,12 @@ struct SdlHost::Impl {};
 SdlHost::~SdlHost() = default;
 
 std::unique_ptr<SdlHost> SdlHost::create(const char *, int, int, bool) { return {}; }
+void SdlHost::configure(const ps2host::Settings &) {}
+void SdlHost::rememberWindow(ps2host::Settings &) const {}
+void SdlHost::setWindowPosition(int, int) {}
+bool SdlHost::hasFocus() const { return false; }
+bool SdlHost::takeMenuRequest() { return false; }
+bool SdlHost::takeFastRequest() { return false; }
 bool SdlHost::usePixelPresentation() { return false; }
 uint8_t SdlHost::takeStateShortcuts() { return 0; }
 bool SdlHost::pump() { return false; }

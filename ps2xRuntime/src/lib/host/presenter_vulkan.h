@@ -2,6 +2,7 @@
 
 #include "wsi.hpp"
 #include "render_pass.hpp"
+#include "runtime/ps2_host_settings.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
@@ -100,9 +101,19 @@ public:
         m_platform.setExtent(width, height);
     }
 
-    void present(const Vulkan::Image &source)
+    void present(const Vulkan::Image &source, const ps2host::Presentation &options)
     {
-        if (!m_platform.refreshExtent() || !m_wsi.begin_frame())
+        if (!m_platform.refreshExtent())
+            return;
+        if (options.sync != m_sync)
+        {
+            m_sync = options.sync;
+            const auto mode = m_sync == ps2host::Sync::Off ? Vulkan::PresentMode::UnlockedForceTearing :
+                              m_sync == ps2host::Sync::Mailbox ? Vulkan::PresentMode::UnlockedNoTearing :
+                                                                Vulkan::PresentMode::SyncToVBlank;
+            m_wsi.set_present_mode(mode);
+        }
+        if (!m_wsi.begin_frame())
             return;
 
         const auto &target = device().get_swapchain_view().get_image();
@@ -122,9 +133,9 @@ public:
         const auto height = static_cast<int32_t>(target.get_height());
         const auto sourceWidth = static_cast<int32_t>(source.get_width());
         const auto sourceHeight = static_cast<int32_t>(source.get_height());
-        const double scale = std::min(double(width) / sourceWidth, double(height) / sourceHeight);
-        const int32_t w = std::clamp(static_cast<int32_t>(sourceWidth * scale), 1, width);
-        const int32_t h = std::clamp(static_cast<int32_t>(sourceHeight * scale), 1, height);
+        const auto fit = ps2host::fit(float(width), float(height), float(sourceWidth), float(sourceHeight), options.aspect);
+        const int32_t w = std::clamp(static_cast<int32_t>(fit.width), 1, width);
+        const int32_t h = std::clamp(static_cast<int32_t>(fit.height), 1, height);
         constexpr auto transfer = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
         constexpr auto write = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         constexpr auto destination = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -138,7 +149,7 @@ public:
         if (device().image_format_is_supported(source.get_format(), VK_FORMAT_FEATURE_BLIT_SRC_BIT))
         {
             commands->barrier(transfer, write, transfer, write);
-            const VkFilter filter = device().image_format_is_supported(
+            const VkFilter filter = !options.sharp && device().image_format_is_supported(
                 source.get_format(), VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
             commands->blit_image(target, source, {(width - w) / 2, (height - h) / 2, 0}, {w, h, 1},
                                  {}, {sourceWidth, sourceHeight, 1}, 0, 0, 0, 0, 1, filter);
@@ -158,4 +169,5 @@ private:
 
     Platform m_platform;
     Vulkan::WSI m_wsi;
+    ps2host::Sync m_sync = ps2host::Sync::Fifo;
 };

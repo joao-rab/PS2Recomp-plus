@@ -168,6 +168,22 @@ bool GS::setVulkanScale(int scale)
     return true;
 }
 
+bool GS::setVulkanTextureFilter(int filter)
+{
+    std::lock_guard lock(m_stateMutex);
+    if (!m_vulkan || filter < 0 || filter > 2)
+        return false;
+    m_vulkan->setTextureFilter(filter);
+    return true;
+}
+
+void GS::setPresentationOptions(ps2host::Presentation options)
+{
+    std::lock_guard lock(m_stateMutex);
+    if (m_vulkan)
+        m_vulkan->setPresentationOptions(options);
+}
+
 void GS::queueVBlank()
 {
     std::lock_guard lock(m_stateMutex);

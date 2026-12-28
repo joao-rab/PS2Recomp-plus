@@ -1,5 +1,6 @@
 #include "host_clock.h"
 
+#include <atomic>
 #include <charconv>
 #include <cstdint>
 #include <cstdlib>
@@ -25,18 +26,31 @@ namespace
         return error == std::errc{} && end == text.data() + text.size()
                    ? std::clamp(number, minimum, maximum) : fallback;
     }
+
+    std::atomic<unsigned> &hostSpeed()
+    {
+        static std::atomic<unsigned> value{configuredPercent("PS2X_SPEED", 100u, 100u, 800u)};
+        return value;
+    }
+
+    std::atomic<unsigned> &hostVolume()
+    {
+        static std::atomic<unsigned> value{configuredPercent("PS2X_VOLUME", 100u, 0u, 100u)};
+        return value;
+    }
 }
 
-unsigned hostclock::speedPercent()
+unsigned hostclock::speedPercent() { return hostSpeed().load(std::memory_order_relaxed); }
+unsigned hostclock::volumePercent() { return hostVolume().load(std::memory_order_relaxed); }
+
+void hostclock::setSpeedPercent(unsigned speed)
 {
-    static const unsigned value = configuredPercent("PS2X_SPEED", 100u, 100u, 800u);
-    return value;
+    hostSpeed().store(std::clamp(speed, 100u, 800u), std::memory_order_relaxed);
 }
 
-unsigned hostclock::volumePercent()
+void hostclock::setVolumePercent(unsigned volume)
 {
-    static const unsigned value = configuredPercent("PS2X_VOLUME", 100u, 0u, 100u);
-    return value;
+    hostVolume().store(std::min(volume, 100u), std::memory_order_relaxed);
 }
 
 void hostclock::sleepFor(std::chrono::nanoseconds duration)

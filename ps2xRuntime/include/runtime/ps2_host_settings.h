@@ -1,0 +1,75 @@
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+namespace ps2host
+{
+    enum class Aspect : uint8_t { Source, Tv, Wide, Fill };
+    enum class Sync : uint8_t { Off, Fifo, Mailbox };
+    enum class AntiAliasing : uint8_t { Off, Fxaa, Smaa };
+
+    struct Presentation
+    {
+        Aspect aspect = Aspect::Source;
+        Sync sync = Sync::Fifo;
+        AntiAliasing antiAliasing = AntiAliasing::Off;
+        bool sharp = false;
+
+        bool operator==(const Presentation &) const = default;
+    };
+
+    struct Destination
+    {
+        float x, y, width, height;
+    };
+
+    inline Destination fit(float outputWidth, float outputHeight, float width, float height, Aspect aspect)
+    {
+        if (aspect == Aspect::Fill)
+            return {0.0f, 0.0f, outputWidth, outputHeight};
+        if (aspect == Aspect::Tv)
+            width = height * 4.0f / 3.0f;
+        else if (aspect == Aspect::Wide)
+            width = height * 16.0f / 9.0f;
+        const float scale = outputWidth / width < outputHeight / height ? outputWidth / width : outputHeight / height;
+        width *= scale;
+        height *= scale;
+        return {(outputWidth - width) * 0.5f, (outputHeight - height) * 0.5f, width, height};
+    }
+
+    enum class Backend : uint8_t { Cpu, Vulkan };
+    enum class WindowHost : uint8_t { Raylib, Sdl };
+
+    // Stable IDs in the settings file. Keyboard bindings use SDL scancodes and apply to the SDL host.
+    struct Input
+    {
+        std::array<int, 16> keys{229, 224, 228, 40, 82, 79, 81, 80, 30, 32, 20, 8, 25, 6, 27, 29};
+        std::array<int, 16> buttons{4, 7, 8, 6, 11, 14, 12, 13, 24, 25, 9, 10, 3, 1, 0, 2};
+        int deadzone = 0;
+    };
+
+    struct Settings
+    {
+        WindowHost host = WindowHost::Raylib;
+        Backend backend = Backend::Cpu;
+        int width = 0, height = 0;
+        int x = 0, y = 0;
+        bool rememberPosition = false, fullscreen = false;
+        Presentation present;
+        int scale = 1, textureFilter = 0;
+        int speed = 100, fastSpeed = 200, volume = 100;
+        bool mute = false, pauseUnfocused = false, showFps = false;
+        bool textureReplace = false, textureDump = false, stateBackup = false;
+        std::string textureRoot = "textures";
+        std::string stateRoot = "states";
+        Input input;
+    };
+
+    std::filesystem::path settingsPath();
+    bool load(Settings &settings, const std::filesystem::path &path, std::string &error);
+    bool save(const Settings &settings, const std::filesystem::path &path, std::string &error);
+    void applyEnvironment(Settings &settings);
+}

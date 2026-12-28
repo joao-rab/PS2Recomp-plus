@@ -272,6 +272,8 @@ inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
     // TODO we dont need this anymore so on next release it will be deleted
 }
 
+#include "runtime/ps2_host_settings.h"
+
 class SaveStateManager;
 
 class PS2Runtime
@@ -433,6 +435,14 @@ public:
     void requestStop();
     bool isStopRequested() const;
 
+    [[nodiscard]] ps2host::Settings &hostSettings() noexcept { return m_hostSettings; }
+    [[nodiscard]] const ps2host::Settings &hostSettings() const noexcept { return m_hostSettings; }
+    void applyHostSettings();
+    void saveHostSettings();
+    void toggleFastForward();
+    [[nodiscard]] unsigned activeStateSlot() const noexcept { return m_stateSlot; }
+    void selectStateSlot(unsigned slot) noexcept;
+
     [[nodiscard]] SaveStateManager &saveStates() noexcept { return *m_saveStates; }
 
     EeScheduler &eeScheduler();
@@ -548,6 +558,13 @@ private:
     PS2AudioBackend m_audioBackend;
     PSPadBackend m_padBackend;
     std::unique_ptr<SdlHost> m_sdlHost;
+    ps2host::Settings m_hostSettings;
+    std::filesystem::path m_hostSettingsPath;
+    ps2host::Settings m_appliedHostSettings;
+    bool m_settingsApplied = false;
+    bool m_fastForward = false;
+    unsigned m_stateSlot = 0;
+
     PS2RomDevice m_romDevice;
     std::optional<ps2x::iop::GameIdentity> m_gameIdentity;
     std::string m_gameStorageKey;
