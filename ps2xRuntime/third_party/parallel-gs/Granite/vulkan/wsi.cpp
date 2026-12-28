@@ -1973,6 +1973,11 @@ bool WSI::update_active_presentation_mode(PresentMode mode)
 	}
 #endif
 
+	// The newest-picture queue is picked when the swapchain is made, so asking for it makes a new one.
+	if (device->get_device_features().fifo_latest_ready_features.presentModeFifoLatestReady &&
+	    (mode == PresentMode::UnlockedNoTearing || mode == PresentMode::UnlockedMaybeTear))
+		return false;
+
 	for (auto m : present_mode_compat_group)
 	{
 		bool match = false;
@@ -2382,6 +2387,15 @@ static bool init_surface_info(Device &device, WSIPlatform &platform,
 				break;
 			}
 		}
+
+		// Many cards have no mailbox: FIFO latest ready is the other way to not wait and not tear.
+		if (present_mode != PresentMode::UnlockedForceTearing &&
+		    device.get_device_features().fifo_latest_ready_features.presentModeFifoLatestReady)
+		{
+			for (auto &mode : present_modes)
+				if (mode == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR)
+					swapchain_present_mode = mode;
+		}
 	}
 
 	if (swapchain_present_mode == VK_PRESENT_MODE_FIFO_KHR && low_latency_mode_enable)
@@ -2741,6 +2755,11 @@ WSI::SwapchainError WSI::init_swapchain(unsigned width, unsigned height)
 	// We only do this when present wait is supported, so latency should not be compromised.
 	if (current_frame_dupe_aware && (device->get_device_features().present_wait_features.presentWait || supports_present_wait2))
 		desired_swapchain_images = current_frame_dupe_target_images;
+
+	// With FIFO latest ready an image is only given back at a refresh. Without spare ones the GPU waits for it, and
+	// whatever else is in the queue waits too: seen as fast forward stuck below its speed.
+	if (surface_info.present_mode.presentMode == VK_PRESENT_MODE_FIFO_LATEST_READY_KHR)
+		desired_swapchain_images = caps.minImageCount + 5;
 
 	desired_swapchain_images = Util::get_environment_uint("GRANITE_VULKAN_SWAPCHAIN_IMAGES", desired_swapchain_images);
 	LOGI("Targeting %u swapchain images.\n", desired_swapchain_images);

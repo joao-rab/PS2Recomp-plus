@@ -17,6 +17,7 @@ namespace ps2host
         Sync sync = Sync::Fifo;
         AntiAliasing antiAliasing = AntiAliasing::Off;
         bool sharp = false;
+        bool noWait = false; // Set while fast forwarding, never saved.
 
         bool operator==(const Presentation &) const = default;
     };

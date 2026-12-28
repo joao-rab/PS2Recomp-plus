@@ -2814,6 +2814,9 @@ void PS2Runtime::toggleFastForward()
 {
     m_fastForward = !m_fastForward;
     hostclock::setSpeedPercent(unsigned(m_fastForward ? m_hostSettings.fastSpeed : m_hostSettings.speed));
+    auto present = m_hostSettings.present;
+    present.noWait = m_fastForward;
+    m_gs.setPresentationOptions(present);
 }
 
 void PS2Runtime::applyHostSettings()
@@ -2831,7 +2834,11 @@ void PS2Runtime::applyHostSettings()
     if (!m_settingsApplied || next.textureFilter != old.textureFilter)
         m_gs.setVulkanTextureFilter(next.textureFilter);
     if (!m_settingsApplied || next.present != old.present)
-        m_gs.setPresentationOptions(next.present);
+    {
+        auto present = next.present;
+        present.noWait = m_fastForward;
+        m_gs.setPresentationOptions(present);
+    }
     if (m_settingsApplied && (next.textureReplace != old.textureReplace || next.textureDump != old.textureDump))
         m_gs.setTexturePackModes(next.textureReplace, next.textureDump);
 

@@ -105,10 +105,13 @@ public:
     {
         if (!m_platform.refreshExtent())
             return;
-        if (options.sync != m_sync)
+        if (options.sync != m_sync || options.noWait != m_noWait)
         {
             m_sync = options.sync;
-            const auto mode = m_sync == ps2host::Sync::Off ? Vulkan::PresentMode::UnlockedForceTearing :
+            m_noWait = options.noWait;
+            // Fast forward shows the newest picture whatever the setting: it neither queues nor tears where the card can.
+            const auto mode = m_noWait                       ? Vulkan::PresentMode::UnlockedMaybeTear :
+                              m_sync == ps2host::Sync::Off ? Vulkan::PresentMode::UnlockedForceTearing :
                               m_sync == ps2host::Sync::Mailbox ? Vulkan::PresentMode::UnlockedNoTearing :
                                                                 Vulkan::PresentMode::SyncToVBlank;
             m_wsi.set_present_mode(mode);
@@ -170,4 +173,5 @@ private:
     Platform m_platform;
     Vulkan::WSI m_wsi;
     ps2host::Sync m_sync = ps2host::Sync::Fifo;
+    bool m_noWait = false;
 };
