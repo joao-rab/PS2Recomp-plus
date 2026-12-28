@@ -201,7 +201,12 @@ int32_t PS2Vfs::open(std::string_view path, uint32_t flags, const PS2VfsMounts &
     if (m_nextDescriptor < 3)
         m_nextDescriptor = 3;
     const int32_t descriptor = m_nextDescriptor++;
-    m_descriptors.emplace(descriptor, OpenDescriptor{std::move(file), parsed.deviceName, std::string(path)});
+    const bool mounted = parsed.device == ps2x::iop::Ps2PathDevice::Host ||
+                         parsed.device == ps2x::iop::Ps2PathDevice::Cdrom ||
+                         parsed.device == ps2x::iop::Ps2PathDevice::Rom0;
+    const bool readOnly = (flags & PS2_FIO_O_RDWR) == PS2_FIO_O_RDONLY &&
+                          !(flags & (PS2_FIO_O_CREAT | PS2_FIO_O_TRUNC | PS2_FIO_O_APPEND));
+    m_descriptors.emplace(descriptor, OpenDescriptor{std::move(file), parsed.deviceName, std::string(path), mounted && readOnly});
     return descriptor;
 }
 
@@ -299,6 +304,94 @@ bool PS2Vfs::resolveHostPath(std::string_view path, const PS2VfsMounts &mounts, 
         return false;
     result = (base / relative).lexically_normal();
     return true;
+}
+
+bool PS2Vfs::stateReady() const
+{
+    std::lock_guard lock(m_mutex);
+    return std::all_of(m_descriptors.begin(), m_descriptors.end(),
+                       [](const auto &entry) { return entry.second.canReopen; });
+}
+
+void PS2Vfs::state(ps2x::StateArchive &a, const PS2VfsMounts &mounts, const PS2RomDevice &rom)
+{
+    struct DescriptorState
+    {
+        std::string path;
+        int64_t offset = 0;
+        uint64_t size = 0;
+        std::time_t modified = 0;
+
+        void state(ps2x::StateArchive &archive) { archive(path, offset, size, modified); }
+    };
+
+    const auto validate = [&](std::string_view path)
+    {
+        const auto parsed = ps2x::iop::parsePs2Path(path);
+        using Device = ps2x::iop::Ps2PathDevice;
+        if (parsed.device == Device::Host || parsed.device == Device::Cdrom)
+        {
+            const bool disc = parsed.device == Device::Cdrom;
+            const auto &mount = disc ? mounts.cdRoot : mounts.hostRoot;
+            std::filesystem::path hostPath;
+            if (!resolveHostPath(path, mounts, hostPath))
+                throw std::runtime_error("Save-state file is outside its mount");
+            const auto root = std::filesystem::canonical(mount);
+            const auto target = std::filesystem::canonical(hostPath);
+            const auto relative = target.lexically_relative(root);
+            if (relative.empty() || relative.has_root_path() || !std::filesystem::is_regular_file(target) ||
+                std::any_of(relative.begin(), relative.end(), [](const auto &part) { return part == ".."; }))
+                throw std::runtime_error("Save-state file is outside its mount");
+        }
+        else if (parsed.device != Device::Rom0)
+            throw std::runtime_error("Save-state file uses an unsupported device");
+
+        PS2VfsStat info{};
+        if (!stat(path, mounts, rom, info) || info.directory)
+            throw std::runtime_error("Save-state file is unavailable");
+        return info;
+    };
+
+    std::lock_guard lock(m_mutex);
+    int32_t next = m_nextDescriptor;
+    std::map<int32_t, DescriptorState> records;
+    if (!a.loading())
+    {
+        for (const auto &[fd, descriptor] : m_descriptors)
+        {
+            if (!descriptor.canReopen)
+                throw std::runtime_error("An active guest file cannot be reopened");
+            const auto info = validate(descriptor.path);
+            const int64_t offset = descriptor.file->seek(0, SEEK_CUR);
+            if (offset < 0)
+                throw std::runtime_error("Cannot query a guest file position");
+            records.emplace(fd, DescriptorState{descriptor.path, offset, info.size, info.modified});
+        }
+    }
+    a(next, records);
+    if (!a.loading())
+        return;
+
+    if (next < 3 || records.size() > 4096u)
+        throw std::runtime_error("Invalid guest descriptor table");
+    PS2Vfs source;
+    decltype(m_descriptors) restored;
+    for (const auto &[fd, item] : records)
+    {
+        if (fd < 3 || fd >= next || item.offset < 0)
+            throw std::runtime_error("Invalid guest descriptor");
+        const auto info = validate(item.path);
+        if (info.size != item.size || info.modified != item.modified)
+            throw std::runtime_error("Guest file differs from the save state");
+        const int32_t reopened = source.open(item.path, PS2_FIO_O_RDONLY, mounts, rom);
+        if (reopened < 0 || source.seek(reopened, item.offset, SEEK_SET) != item.offset)
+            throw std::runtime_error("Cannot restore a guest file position");
+        auto node = source.m_descriptors.extract(reopened);
+        node.key() = fd;
+        restored.insert(std::move(node));
+    }
+    m_descriptors.swap(restored);
+    m_nextDescriptor = next;
 }
 
 std::vector<PS2VfsDescriptorInfo> PS2Vfs::descriptors() const

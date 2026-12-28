@@ -2499,7 +2499,7 @@ namespace ps2_syscalls
 
 bool PS2Runtime::canSaveMachineState() const
 {
-    return m_eeScheduler->canSaveState() && m_vfs.stateIdle() &&
+    return m_eeScheduler->canSaveState() && m_vfs.stateReady() &&
            ps2_stubs::memoryCardStateIdle() && ps2_stubs::mpegStateIdle();
 }
 
@@ -2536,7 +2536,8 @@ void PS2Runtime::machineState(ps2x::StateArchive &a)
     a.section("services", [&]
     {
         m_iopHost->state(a);
-        m_vfs.state(a);
+        const auto &paths = getIoPaths();
+        m_vfs.state(a, {paths.hostRoot, paths.cdRoot, paths.mcRoot}, m_romDevice);
         ps2_stubs::stateMemoryCard(a);
         ps2_stubs::stateCd(a);
         ps2_stubs::statePad(a);
