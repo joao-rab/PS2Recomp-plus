@@ -2786,16 +2786,54 @@ void PS2Runtime::run()
         }
         gameThreadFinished.store(true, std::memory_order_release); });
 
+    unsigned stateSlot = 0;
+    const auto handleStateShortcuts = [&](uint8_t shortcuts)
+    {
+        if (shortcuts & SdlHost::NextSlot)
+        {
+            stateSlot = (stateSlot + 1u) % SaveStateManager::Slots;
+            std::cout << "[save-state] Selected slot " << stateSlot + 1u << '\n';
+        }
+        if (shortcuts & SdlHost::SaveSlot)
+            m_saveStates->save(stateSlot);
+        else if (shortcuts & SdlHost::LoadSlot)
+            m_saveStates->load(stateSlot);
+    };
+
+    const auto reportStateResult = [&]
+    {
+        const auto result = m_saveStates->takeResult();
+        if (!result)
+            return;
+        using Status = SaveStateManager::Status;
+        const char *message = "";
+        switch (result->status)
+        {
+        case Status::Saved: message = "saved"; break;
+        case Status::Loaded: message = "loaded"; break;
+        case Status::Busy: message = "a state operation is already running"; break;
+        case Status::Unavailable: message = "save states are unavailable"; break;
+        case Status::Missing: message = "empty"; break;
+        case Status::Incompatible: message = "incompatible with this game or runtime"; break;
+        case Status::Damaged: message = "damaged state"; break;
+        case Status::Unsafe: message = "no safe checkpoint was available"; break;
+        case Status::DiskError: message = "file operation failed"; break;
+        }
+        std::cout << "[save-state] Slot " << result->slot + 1u << ' ' << message << '\n';
+    };
+
     uint64_t tick = 0;
     uint64_t lastHostTick = UINT64_MAX;
     uint64_t lastVulkanFrame = 0;
     std::vector<uint8_t> hostPixels;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
+        reportStateResult();
         if (m_sdlHost)
         {
             if (!m_sdlHost->pump())
                 break;
+            handleStateShortcuts(m_sdlHost->takeStateShortcuts());
             if (nativeVulkan)
             {
                 uint32_t width = 0, height = 0;
@@ -2824,6 +2862,9 @@ void PS2Runtime::run()
             continue;
         }
 
+        handleStateShortcuts((IsKeyPressed(KEY_F2) ? SdlHost::SaveSlot : 0u) |
+                             (IsKeyPressed(KEY_F3) ? SdlHost::NextSlot : 0u) |
+                             (IsKeyPressed(KEY_F4) ? SdlHost::LoadSlot : 0u));
         PS2_IF_AGRESSIVE_LOGS({
             tick++;
             if ((tick % 120) == 0)
@@ -2904,6 +2945,7 @@ void PS2Runtime::run()
         m_debugUiInitialized = false;
     }
     m_saveStates->finish();
+    reportStateResult();
     m_gs.stopVulkanRenderer();
     if (m_sdlHost)
     {

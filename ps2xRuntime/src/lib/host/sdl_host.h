@@ -13,6 +13,9 @@ public:
     static std::unique_ptr<SdlHost> create(const char *title, int width, int height, bool vulkan);
     ~SdlHost();
 
+    enum StateShortcut : uint8_t { SaveSlot = 1u, NextSlot = 2u, LoadSlot = 4u };
+    uint8_t takeStateShortcuts();
+
     bool usePixelPresentation();
     bool pump();
     void present(const uint8_t *rgba, uint32_t width, uint32_t height);

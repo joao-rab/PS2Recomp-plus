@@ -54,6 +54,7 @@ struct SdlHost::Impl
     uint32_t textureWidth = 0, textureHeight = 0;
     bool videoReady = false, gamepadReady = false, vulkan = false;
     bool dirty = true;
+    uint8_t stateShortcuts = 0;
     std::array<SDL_Gamepad *, kPortCount> gamepads{};
     std::mutex inputMutex;
     std::array<PadSample, kPortCount> input{};
@@ -237,6 +238,13 @@ bool SdlHost::pump()
             m_impl->dirty = true;
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
         {
+            if (event.key.scancode == SDL_SCANCODE_F2)
+                m_impl->stateShortcuts |= SaveSlot;
+            if (event.key.scancode == SDL_SCANCODE_F3)
+                m_impl->stateShortcuts |= NextSlot;
+            if (event.key.scancode == SDL_SCANCODE_F4)
+                m_impl->stateShortcuts |= LoadSlot;
+
             if (event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT))
             {
                 SDL_SetWindowFullscreen(m_impl->window,
@@ -279,6 +287,11 @@ bool SdlHost::pump()
     }
     m_impl->input = next;
     return true;
+}
+
+uint8_t SdlHost::takeStateShortcuts()
+{
+    return std::exchange(m_impl->stateShortcuts, 0);
 }
 
 bool SdlHost::readPad(int port, uint8_t *data, size_t size)
@@ -361,6 +374,7 @@ SdlHost::~SdlHost() = default;
 
 std::unique_ptr<SdlHost> SdlHost::create(const char *, int, int, bool) { return {}; }
 bool SdlHost::usePixelPresentation() { return false; }
+uint8_t SdlHost::takeStateShortcuts() { return 0; }
 bool SdlHost::pump() { return false; }
 void SdlHost::present(const uint8_t *, uint32_t, uint32_t) {}
 void SdlHost::drawableSize(uint32_t &width, uint32_t &height) const { width = height = 0; }
