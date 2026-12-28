@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <filesystem>
 #include <mutex>
 #include <vector>
 
@@ -101,6 +102,8 @@ struct GSDebugHistoryEntry
     bool usedPreferred = false;
 };
 
+namespace ps2host { class TraceWriter; }
+
 class GS
 {
 public:
@@ -121,6 +124,9 @@ public:
     void stopVulkanRenderer();
     [[nodiscard]] bool usesVulkanRenderer() const;
     void queueVBlank();
+    bool startCapture(const std::filesystem::path &path);
+    void stopCapture();
+    bool readFinalFrame(std::vector<uint8_t> &pixels, uint32_t &width, uint32_t &height);
     bool setVulkanScale(int scale);
     bool setVulkanTextureFilter(int filter);
     void setPresentationOptions(ps2host::Presentation options);
@@ -202,6 +208,7 @@ private:
     uint8_t *m_localMemoryStorage = nullptr;
     uint32_t m_localMemorySize = 0u;
     struct GSRegisters *m_privRegs = nullptr;
+    std::unique_ptr<ps2host::TraceWriter> m_trace;
     mutable std::recursive_mutex m_stateMutex;
     mutable std::mutex m_backendLifetimeMutex;
     mutable std::mutex m_presentationMutex;

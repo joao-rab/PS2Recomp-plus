@@ -31,6 +31,9 @@
 #include <cstring>
 #include <limits>
 #include <chrono>
+#include <charconv>
+#include <string_view>
+#include "runtime/gs/gs_trace.h"
 #include <atomic>
 #include <cstdio>
 #include <cinttypes>
@@ -855,6 +858,16 @@ bool PS2Runtime::initialize(const char *title)
         if (!ps2host::load(m_hostSettings, m_hostSettingsPath, settingsError))
             std::cerr << "[settings] " << settingsError << '\n';
         ps2host::applyEnvironment(m_hostSettings);
+        if (const char *mode = std::getenv("PS2X_HEADLESS"))
+            m_headless = std::string_view(mode) == "1";
+        if (const char *frames = std::getenv("PS2X_HEADLESS_FRAMES"); m_headless && frames)
+        {
+            const std::string_view text(frames);
+            const auto result = std::from_chars(text.data(), text.data() + text.size(), m_headlessFrames);
+            if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || m_headlessFrames == 0)
+                throw std::runtime_error("PS2X_HEADLESS_FRAMES must be a positive integer");
+        }
+        m_padBackend.setHeadless(m_headless);
         if (!m_memory.initialize())
         {
             std::cerr << "Failed to initialize PS2 memory" << std::endl;
@@ -865,6 +878,11 @@ bool PS2Runtime::initialize(const char *title)
         {
             std::cerr << "Failed to bind runtime core subsystems" << std::endl;
             return false;
+        }
+        if (m_headless)
+        {
+            applyHostSettings();
+            return true;
         }
 #if defined(PLATFORM_VITA)
         InitWindow(HOST_WINDOW_WIDTH, HOST_WINDOW_HEIGHT, title); // raylib vita does not support audio
@@ -2477,6 +2495,13 @@ void PS2Runtime::requestStop()
     }
 }
 
+void PS2Runtime::onHostVBlank()
+{
+    const uint64_t count = m_hostVBlankCount.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (m_headlessFrames != 0 && count >= m_headlessFrames)
+        requestStop();
+}
+
 bool PS2Runtime::isStopRequested() const
 {
     return m_stopRequested.load(std::memory_order_relaxed);
@@ -2517,6 +2542,8 @@ bool PS2Runtime::canSaveMachineState() const
 
 void PS2Runtime::machineState(ps2x::StateArchive &a)
 {
+    if (a.loading())
+        m_gs.stopCapture();
     m_eeScheduler->state(a);
     m_memory.state(a);
     a.section("vu", [&] { a(m_vu0, m_vu1); });
@@ -2733,7 +2760,7 @@ void PS2Runtime::applyHostSettings()
     if (m_sdlHost)
         m_sdlHost->configure(next);
 #if !defined(PLATFORM_VITA) && !defined(__ANDROID__)
-    else if (IsWindowReady())
+    else if (!m_headless && IsWindowReady())
     {
         if (next.fullscreen != IsWindowFullscreen())
             ToggleFullscreen();
@@ -2776,6 +2803,7 @@ std::string PS2Runtime::saveHostSettings()
 void PS2Runtime::run()
 {
     m_stopRequested.store(false, std::memory_order_relaxed);
+    m_hostVBlankCount.store(0, std::memory_order_relaxed);
     m_gameConfigurationLocked = true;
     ps2_syscalls::resetGuestKernelPools();
     ps2_stubs::resetSifState();
@@ -2795,7 +2823,7 @@ void PS2Runtime::run()
     RUNTIME_LOG("Starting execution at address 0x" << std::hex << m_cpuContext.pc << std::dec);
 
     Texture2D frameTex{};
-    if (!m_sdlHost)
+    if (!m_sdlHost && !m_headless)
     {
         Image blank = GenImageColor(FB_WIDTH, FB_HEIGHT, BLANK);
         frameTex = LoadTextureFromImage(blank);
@@ -2844,6 +2872,34 @@ void PS2Runtime::run()
 
     m_settingsApplied = false;
     applyHostSettings();
+    if (const char *capture = std::getenv("PS2X_GS_CAPTURE"); capture && *capture)
+        if (!m_gs.startCapture(capture))
+            std::cerr << "[gs-capture] Cannot create " << capture << '\n';
+
+    std::ofstream profile;
+    if (const char *path = std::getenv("PS2X_PROFILE_FILE"); path && *path)
+    {
+        profile.open(path);
+        if (profile)
+            profile << "elapsed_ms,vblanks,host_updates,guest_pc,audio_frames,audio_underruns,audio_dropped_frames\n";
+        else
+            std::cerr << "[profile] Cannot open " << path << '\n';
+    }
+    const auto profileStart = std::chrono::steady_clock::now();
+    auto nextSample = profileStart;
+    uint64_t hostUpdates = 0;
+    const auto sampleProfile = [&](bool final)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (!profile.is_open() || !profile || (!final && now < nextSample))
+            return;
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - profileStart).count();
+        profile << elapsed << ',' << m_hostVBlankCount.load(std::memory_order_relaxed) << ',' << hostUpdates << ','
+                << m_debugPc.load(std::memory_order_relaxed) << ',' << spu2AudioPushedFrames() << ','
+                << spu2AudioUnderruns() << ',' << spu2AudioLatencyDroppedFrames() << '\n';
+        nextSample = now + std::chrono::milliseconds(500);
+    };
+
     m_saveStates->begin();
     std::thread gameThread([&]()
                            {
@@ -2909,6 +2965,13 @@ void PS2Runtime::run()
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
         reportStateResult();
+        sampleProfile(false);
+        if (m_headless)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        ++hostUpdates;
         if (m_sdlHost)
         {
             if (!m_sdlHost->pump())
@@ -3021,6 +3084,14 @@ void PS2Runtime::run()
     if (gameThread.joinable())
     {
         gameThread.join();
+    }
+    m_gs.stopCapture();
+    sampleProfile(true);
+    if (const char *output = std::getenv("PS2X_HEADLESS_IMAGE"); m_headless && output && *output)
+    {
+        uint32_t width = 0, height = 0;
+        if (!m_gs.readFinalFrame(hostPixels, width, height) || !ps2host::writePpm(output, width, height, hostPixels))
+            std::cerr << "[headless] Cannot write final frame to " << output << '\n';
     }
 
     if (m_debugUiInitialized && m_debugUiShutdownCallback)

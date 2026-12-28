@@ -9,6 +9,7 @@
 #include <sstream>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 
 namespace
 {
@@ -169,7 +170,7 @@ namespace
         number("speed", settings.speed, 100, 800);
         number("fast_speed", settings.fastSpeed, 100, 800);
         number("volume", settings.volume, 0, 100);
-        number("deadzone", settings.input.deadzone, 0, 50);
+        number("deadzone", settings.input.deadzone, 0, 30000);
         flag("mute", settings.mute);
         flag("pause_unfocused", settings.pauseUnfocused);
         flag("texture_replace", settings.textureReplace);

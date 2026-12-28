@@ -1,5 +1,6 @@
 #include "ps2x/iop/state_archive.h"
 #include "runtime/gs/gs_frontend.h"
+#include "runtime/gs/gs_trace.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "gs_gif_stream.h"
 #include "gs_vulkan.h"
@@ -184,11 +185,51 @@ void GS::setPresentationOptions(ps2host::Presentation options)
         m_vulkan->setPresentationOptions(options);
 }
 
+bool GS::startCapture(const std::filesystem::path &path)
+{
+    std::lock_guard lock(m_stateMutex);
+    if (m_trace || !m_localMemoryStorage)
+        return false;
+    // Called before the EE starts, while both backends have their initial VRAM.
+    auto trace = std::make_unique<ps2host::TraceWriter>(path, std::span(m_localMemoryStorage, m_localMemorySize));
+    if (!trace->ready())
+        return false;
+    m_trace = std::move(trace);
+    return true;
+}
+
+void GS::stopCapture()
+{
+    std::lock_guard lock(m_stateMutex);
+    m_trace.reset();
+}
+
+bool GS::readFinalFrame(std::vector<uint8_t> &pixels, uint32_t &width, uint32_t &height)
+{
+    {
+        std::lock_guard lock(m_backendLifetimeMutex);
+        if (m_vulkan)
+            m_vulkan->finish();
+    }
+    latchHostPresentationFrame();
+    return copyLatchedHostPresentationFrame(pixels, width, height);
+}
+
 void GS::queueVBlank()
 {
     std::lock_guard lock(m_stateMutex);
+    if (!m_trace && !m_vulkan)
+        return;
+    const auto request = buildPresentationRequestUnlocked();
+    if (m_trace)
+    {
+        const uint64_t display[]{request.pmode, request.smode1, request.smode2, request.dispfb1, request.display1,
+                                 request.dispfb2, request.display2, request.bgcolor, request.vsyncTick,
+                                 static_cast<uint64_t>(request.scanoutPolicy)};
+        m_trace->write(ps2host::TraceOp::VBlank, display);
+    }
     if (m_vulkan)
-        m_vulkan->queueVBlank(buildPresentationRequestUnlocked());
+        m_vulkan->queueVBlank(request);
 }
 
 void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
@@ -249,6 +290,8 @@ void GS::state(ps2x::StateArchive &a)
 void GS::reset()
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_trace)
+        m_trace->write(ps2host::TraceOp::Reset);
     std::memset(m_ctx, 0, sizeof(m_ctx));
     m_prim = {};
     m_primRegister = {};
@@ -804,6 +847,8 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     if (!data || sizeBytes < 16 || !m_backend)
         return;
 
+    if (m_trace)
+        m_trace->write(ps2host::TraceOp::Gif, {}, {data, sizeBytes});
     if (m_vulkan)
     {
         const std::span<const uint8_t> packet(data, sizeBytes);
@@ -948,6 +993,8 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     if (!processed)
         return false;
 
+    if (m_trace)
+        m_trace->write(ps2host::TraceOp::Gif, {}, {data, sizeBytes});
     ++m_nativePackedGIFPacketCount;
     return true;
 }
@@ -960,6 +1007,11 @@ void GS::uploadImageNative(uint64_t bitbltbuf,
                            uint32_t sizeBytes)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_trace && data && sizeBytes)
+    {
+        const uint64_t words[]{bitbltbuf, trxpos, trxreg, trxdir};
+        m_trace->write(ps2host::TraceOp::Upload, words, {data, sizeBytes});
+    }
     if (m_vulkan && data && sizeBytes)
     {
         std::vector<uint8_t> packet;
@@ -1266,6 +1318,11 @@ void GS::writeRegisterPacked(uint8_t regDesc, uint64_t lo, uint64_t hi)
 void GS::writeRegister(uint8_t regAddr, uint64_t value)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_trace)
+    {
+        const uint64_t words[]{regAddr, value};
+        m_trace->write(ps2host::TraceOp::Register, words);
+    }
     if (m_vulkan)
     {
         m_vulkan->writeRegister(regAddr, value);
@@ -1829,6 +1886,11 @@ void GS::processImageData(const uint8_t *data, uint32_t sizeBytes)
 bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_trace)
+    {
+        const uint64_t words[]{contextIndex, rgba};
+        m_trace->write(ps2host::TraceOp::Clear, words);
+    }
     // The Vulkan path receives the actual clear commands through GIF.
     if (m_vulkan)
         return false;
@@ -1838,6 +1900,11 @@ bool GS::clearFramebufferContext(uint32_t contextIndex, uint32_t rgba)
 bool GS::clearActiveFramebuffer(uint32_t rgba)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_trace)
+    {
+        const uint64_t words[]{rgba};
+        m_trace->write(ps2host::TraceOp::ClearActive, words);
+    }
     // The Vulkan path receives the actual clear commands through GIF.
     if (m_vulkan)
         return false;
@@ -1847,6 +1914,11 @@ bool GS::clearActiveFramebuffer(uint32_t rgba)
 uint32_t GS::consumeLocalToHostBytes(uint8_t *dst, uint32_t maxBytes)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_trace && dst && maxBytes)
+    {
+        const uint64_t words[]{maxBytes};
+        m_trace->write(ps2host::TraceOp::ReadFifo, words);
+    }
     if (m_vulkan)
         return m_vulkan->readFifo(dst, maxBytes);
     return m_backend ? m_backend->ConsumeLocalToHostBytes(dst, maxBytes) : 0u;
@@ -1892,6 +1964,11 @@ uint32_t GS::ReadVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint
 void GS::WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t x, uint32_t y, uint32_t value)
 {
     std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    if (m_trace)
+    {
+        const uint64_t words[]{psm, base, bw, x, y, value};
+        m_trace->write(ps2host::TraceOp::Pixel, words);
+    }
     if (m_vulkan)
         m_vulkan->writePixel(psm, base, bw, x, y, value);
     else if (m_backend)

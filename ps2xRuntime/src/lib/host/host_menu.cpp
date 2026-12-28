@@ -45,7 +45,12 @@ namespace ps2host
                     changed |= choose("Presentation sync", settings.present.sync, "Off\0FIFO\0Mailbox\0");
                     changed |= ImGui::Checkbox("Nearest presentation filter", &settings.present.sharp);
                     changed |= choose("Vulkan post-processing", settings.present.antiAliasing, "Off\0FXAA\0SMAA\0");
-                    changed |= ImGui::SliderInt("Vulkan scale", &settings.scale, 1, 8);
+                    int scaleIndex = settings.scale == 4 ? 2 : settings.scale == 2 ? 1 : 0;
+                    if (ImGui::Combo("Vulkan scale", &scaleIndex, "1x\0" "2x\0" "4x\0"))
+                    {
+                        settings.scale = 1 << scaleIndex;
+                        changed = true;
+                    }
                     changed |= ImGui::Combo("Vulkan texture filter", &settings.textureFilter,
                                             "Game default\0Nearest\0Bilinear\0");
                     ImGui::EndTabItem();

@@ -434,6 +434,7 @@ public:
 
     void requestStop();
     bool isStopRequested() const;
+    void onHostVBlank();
 
     [[nodiscard]] ps2host::Settings &hostSettings() noexcept { return m_hostSettings; }
     [[nodiscard]] const ps2host::Settings &hostSettings() const noexcept { return m_hostSettings; }
@@ -564,6 +565,9 @@ private:
     ps2host::Settings m_appliedHostSettings;
     bool m_settingsApplied = false;
     bool m_fastForward = false;
+    bool m_headless = false;
+    uint64_t m_headlessFrames = 0;
+    std::atomic<uint64_t> m_hostVBlankCount{0};
     unsigned m_stateSlot = 0;
     std::string m_saveStateStatus;
 

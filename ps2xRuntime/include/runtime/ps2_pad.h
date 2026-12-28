@@ -27,10 +27,12 @@ public:
     ~PSPadBackend() = default;
 
     bool readState(int port, int slot, uint8_t *data, size_t size);
+    void setHeadless(bool headless) { m_headless = headless; }
     void setSdlHost(SdlHost *host) { m_sdlHost = host; }
 
 private:
     SdlHost *m_sdlHost = nullptr;
+    bool m_headless = false;
 };
 
 #endif

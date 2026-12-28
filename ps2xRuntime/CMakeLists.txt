@@ -392,6 +392,7 @@ add_library(ps2_runtime STATIC
     src/lib/host_clock.cpp
     src/lib/host/sdl_host.cpp
     src/lib/host/ps2_host_settings.cpp
+    src/lib/gs/gs_trace.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
     src/lib/ps2_ipu.cpp
@@ -595,6 +596,12 @@ target_include_directories(ps2_runtime PUBLIC
 )
 
 target_link_libraries(ps2_runtime PUBLIC ps2_host_backend ffmpeg ps2_iop)
+
+option(PS2X_BUILD_GS_REPLAY "Build the desktop GS replay tool" ON)
+if(PS2X_BUILD_GS_REPLAY AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA)
+    add_executable(ps2GsReplay src/tools/ps2_gs_replay.cpp)
+    target_link_libraries(ps2GsReplay PRIVATE ps2_runtime)
+endif()
 target_link_libraries(ps2EntryRunner
     PRIVATE
     ps2_runtime
