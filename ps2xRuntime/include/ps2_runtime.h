@@ -533,14 +533,13 @@ private:
 
     friend class PS2IopTransport;
     friend class SaveStateManager;
+    friend class EeScheduler;
 
+private:
     [[nodiscard]] bool canSaveMachineState() const;
     void machineState(ps2x::StateArchive &a);
     void discardHostAudioAfterRestore();
 
-    friend class EeScheduler;
-
-private:
     PS2Memory m_memory;
     GifArbiter m_gifArbiter;
     GS m_gs;

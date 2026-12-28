@@ -661,6 +661,8 @@ void GSVulkanBackend::state(ps2x::StateArchive &archive)
         GSInterface::Checkpoint checkpoint{};
         std::vector<uint8_t> vram(kVramBytes);
         std::vector<uint8_t> fifo;
+        std::vector<uint8_t> textureKnown;
+        std::array<bool, 512> paletteKnown{};
         if (!archive.loading())
         {
             if (!m_impl->gs.capture_checkpoint(checkpoint))
@@ -670,6 +672,11 @@ void GSVulkanBackend::state(ps2x::StateArchive &archive)
                 throw std::runtime_error("Vulkan VRAM readback failed");
             std::memcpy(vram.data(), pixels, vram.size());
             fifo = m_impl->fifoTail;
+            if (m_impl->textureMemory)
+            {
+                textureKnown = m_impl->textureMemory->knownBytes();
+                paletteKnown = m_impl->textureMemory->knownPalette();
+            }
         }
 
         archive.fixed(vram);
@@ -679,6 +686,10 @@ void GSVulkanBackend::state(ps2x::StateArchive &archive)
         archive.limited(checkpoint.upload, kVramBytes);
         archive.limited(checkpoint.fifo, kVramBytes * 32u);
         archive.limited(fifo, 15u);
+        archive.limited(textureKnown, kVramBytes);
+        archive(paletteKnown);
+        if (!textureKnown.empty() && textureKnown.size() != kVramBytes)
+            throw std::runtime_error("Invalid texture memory mask");
 
         if (archive.loading())
         {
@@ -689,10 +700,10 @@ void GSVulkanBackend::state(ps2x::StateArchive &archive)
                 throw std::runtime_error("Vulkan VRAM restore failed");
             std::memcpy(pixels, vram.data(), vram.size());
             m_impl->gs.end_vram_write(0, kVramBytes);
-            if (m_impl->textureMemory)
-                m_impl->textureMemory->invalidate();
             if (!m_impl->gs.restore_checkpoint(checkpoint))
                 throw std::runtime_error("Vulkan GS checkpoint restore failed");
+            if (m_impl->textureMemory)
+                m_impl->textureMemory->restoreKnownState(vram, textureKnown, paletteKnown, checkpoint.palette);
             m_impl->fifoTail = std::move(fifo);
             m_impl->blit = {};
             m_impl->lastDisplay = {};

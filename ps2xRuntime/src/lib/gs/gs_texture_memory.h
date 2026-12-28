@@ -47,6 +47,26 @@ public:
         ++m_paletteVersion;
     }
 
+    const std::vector<uint8_t> &knownBytes() const { return m_known; }
+    const std::array<bool, 512> &knownPalette() const { return m_paletteKnown; }
+
+    void restoreKnownState(std::span<const uint8_t> vram, std::span<const uint8_t> known,
+                           const std::array<bool, 512> &paletteKnown, const uint8_t *palette)
+    {
+        invalidate();
+        if (vram.size() != VramBytes || known.size() != VramBytes)
+            return;
+        std::copy(vram.begin(), vram.end(), m_vram.begin());
+        std::copy(known.begin(), known.end(), m_known.begin());
+        for (uint32_t page = 0; page < Pages; ++page)
+        {
+            const auto first = m_known.begin() + page * PageBytes;
+            m_pageKnown[page] = std::any_of(first, first + PageBytes, [](uint8_t mask) { return mask != 0; });
+        }
+        m_paletteKnown = paletteKnown;
+        std::memcpy(m_palette.data(), palette, sizeof(m_palette));
+    }
+
     static uint32_t paletteSize(uint32_t psm)
     {
         using namespace ParallelGS;

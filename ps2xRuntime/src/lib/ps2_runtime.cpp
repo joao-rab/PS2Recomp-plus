@@ -431,7 +431,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
         return;
     }
 
-    const uint64_t currentTick = rt->eeScheduler().currentVSyncTick();
+    const uint64_t currentTick = rt->memory().gs().vsyncTick.load(std::memory_order_acquire);
     // PS2X_PERF_LOG=1 prints guest vblanks/s against host frames/s every 5 s, so a
     // scripted run's log shows where the game drops below full speed. The same line counts
     // all-black frames latched for display (a black flash a player reports is one of these)
@@ -461,7 +461,7 @@ static void UploadFrame(Texture2D &tex, PS2Runtime *rt, uint32_t &outWidth, uint
                 std::fprintf(stderr,
                              "[perf] vsync=%llu guest_vps=%.1f host_fps=%.1f black_frames=%u last_black(tick=%llu dispfbp=0x%x srcfbp=0x%x) audio_rate=%.0f audio_underruns=+%llu audio_dropped_frames=+%llu\n",
                              static_cast<unsigned long long>(currentTick),
-                             static_cast<double>(currentTick - s_lastTick) / elapsed,
+                             static_cast<double>(currentTick >= s_lastTick ? currentTick - s_lastTick : 0u) / elapsed,
                              static_cast<double>(s_hostFrames) / elapsed,
                              s_blackFrames,
                              static_cast<unsigned long long>(s_lastBlackTick),
@@ -650,6 +650,7 @@ PS2Runtime::~PS2Runtime()
     try
     {
         requestStop();
+        m_saveStates->finish();
         m_iopSubsystem.reset();
         m_iopHost.reset();
 #if defined(PLATFORM_VITA)
