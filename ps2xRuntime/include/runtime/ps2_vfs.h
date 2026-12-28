@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #pragma once
 
 #include "ps2x/iop/ps2_path.h"
@@ -66,6 +67,20 @@ public:
 
     [[nodiscard]] bool stat(std::string_view path, const PS2VfsMounts &mounts, const PS2RomDevice &rom, PS2VfsStat &result) const;
     [[nodiscard]] bool resolveHostPath(std::string_view path, const PS2VfsMounts &mounts, std::filesystem::path &result) const;
+    bool stateIdle() const
+    {
+        std::lock_guard lock(m_mutex);
+        return m_descriptors.empty();
+    }
+
+    void state(ps2x::StateArchive &a)
+    {
+        std::lock_guard lock(m_mutex);
+        if (!m_descriptors.empty())
+            throw std::runtime_error("A guest filesystem descriptor is open");
+        a(m_nextDescriptor);
+    }
+
     [[nodiscard]] std::vector<PS2VfsDescriptorInfo> descriptors() const;
 
 private:

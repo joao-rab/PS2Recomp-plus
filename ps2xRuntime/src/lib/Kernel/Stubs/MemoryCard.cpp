@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "Common.h"
 #include "MemoryCard.h"
 
@@ -1539,5 +1540,30 @@ namespace ps2_stubs
     void mcWriteStartSaveFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 1);
+    }
+}
+
+namespace ps2_stubs
+{
+    bool memoryCardStateIdle()
+    {
+        std::lock_guard lock(g_mcStateMutex);
+        return g_mcFiles.empty();
+    }
+
+    void stateMemoryCard(ps2x::StateArchive &a)
+    {
+        std::lock_guard lock(g_mcStateMutex);
+        if (!g_mcFiles.empty())
+            throw std::runtime_error("An emulated memory card file is open");
+        a(g_mcNextFd, g_mcLastCmd, g_mcCommandPending, g_mcLastResult, g_cvMcFileCursor, g_mcNextEntry);
+        for (auto &port : g_mcPorts)
+        {
+            a(port.currentDir, port.formatted);
+            const auto directory = std::filesystem::path(port.currentDir);
+            if (directory.has_root_name() ||
+                std::any_of(directory.begin(), directory.end(), [](const auto &part) { return part == ".."; }))
+                throw std::runtime_error("Invalid memory card directory");
+        }
     }
 }

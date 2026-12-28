@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "Common.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
@@ -1760,6 +1761,22 @@ namespace ps2_stubs
             g_mpeg_stub_state.callbacksByMpeg.clear();
             g_mpeg_stub_state.playbackByMpeg.clear();
         }
+    }
+
+    bool mpegStateIdle()
+    {
+        std::lock_guard lock(g_mpeg_stub_mutex);
+        return g_mpeg_stub_state.playbackByMpeg.empty();
+    }
+
+    void stateMpeg(ps2x::StateArchive &a)
+    {
+        std::lock_guard lock(g_mpeg_stub_mutex);
+        if (!g_mpeg_stub_state.playbackByMpeg.empty())
+            throw std::runtime_error("A host MPEG decoder is active");
+        auto &mpeg = g_mpeg_stub_state;
+        a(mpeg.initialized, mpeg.nextCallbackHandle, mpeg.cdStreamGeneration, mpeg.cdStreamBytesProduced,
+          mpeg.cdStreamBytesDemuxed, mpeg.cdStreamEofPending, mpeg.currentCdStreamEofSeen, mpeg.callbacksByMpeg);
     }
 
     void resetMpegStubState()

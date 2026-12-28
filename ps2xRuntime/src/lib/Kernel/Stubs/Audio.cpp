@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "Common.h"
 #include "Audio.h"
 
@@ -61,6 +62,12 @@ namespace ps2_stubs
             const uint32_t bank = (transfer.loop && halfSize != 0u && transfer.offset >= halfSize) ? 1u : 0u;
             return (bank << 24u) | position;
         }
+    }
+
+    void stateAudio(ps2x::StateArchive &a)
+    {
+        std::lock_guard lock(g_audio_stub_mutex);
+        a(g_audio_stub_state);
     }
 
     void resetAudioStubState()

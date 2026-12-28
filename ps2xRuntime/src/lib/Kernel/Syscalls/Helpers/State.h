@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #pragma once
 
 #include <cstddef>
@@ -341,6 +342,7 @@ struct SifModuleRecord
     std::string pathKey;
     uint32_t refCount = 0;
     bool loaded = false;
+    void state(ps2x::StateArchive &a) { a(id, path, pathKey, refCount, loaded); }
 };
 
 inline std::mutex g_sif_module_mutex;

@@ -26,6 +26,12 @@ public:
     // Returns the frames produced.
     size_t pop(int16_t *out, size_t frames);
 
+    void discardQueued() noexcept
+    {
+        m_discardThrough.store(m_writeIndex.load(std::memory_order_acquire), std::memory_order_relaxed);
+        m_discardRequested.store(true, std::memory_order_release);
+    }
+
     [[nodiscard]] size_t available() const noexcept;
     [[nodiscard]] uint64_t underruns() const noexcept { return m_underruns.load(std::memory_order_relaxed); }
     [[nodiscard]] uint64_t latencyDroppedFrames() const noexcept { return m_latencyDroppedFrames.load(std::memory_order_relaxed); }
@@ -39,6 +45,8 @@ private:
     double m_phase = 0.0; // fractional read position for resampling
     std::atomic<size_t> m_readIndex{0};
     std::atomic<size_t> m_writeIndex{0};
+    std::atomic<size_t> m_discardThrough{0};
+    std::atomic<bool> m_discardRequested{false};
     bool m_starving = true;
     std::atomic<uint64_t> m_underruns{0};
     std::atomic<uint64_t> m_latencyDroppedFrames{0};
@@ -60,6 +68,7 @@ public:
     Spu2AudioOutput(const Spu2AudioOutput &) = delete;
     Spu2AudioOutput &operator=(const Spu2AudioOutput &) = delete;
 
+    void discardBuffered();
     void submit(const int16_t *samples, size_t frames);
 
 private:

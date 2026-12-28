@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "Common.h"
 #include "SIF.h"
 #include "../Syscalls/RPC.h"
@@ -886,5 +887,15 @@ namespace ps2_stubs
     void sceSifWriteBackDCache(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 0);
+    }
+}
+
+namespace ps2_stubs
+{
+    void stateSif(ps2x::StateArchive &a)
+    {
+        std::scoped_lock lock(g_sifDmaTransferMutex, g_sifCmdStateMutex);
+        a(g_nextSifDmaTransferId, g_sifRegs, g_sifSregs, g_sifCmdHandlers, g_sifCmdBuffer, g_sifSysCmdBuffer,
+          g_sifCmdInitialized);
     }
 }

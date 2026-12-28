@@ -95,6 +95,14 @@ PS2IopHostAdapter::~PS2IopHostAdapter()
     m_hostFiles.clear();
 }
 
+void PS2IopHostAdapter::state(ps2x::StateArchive &archive)
+{
+    std::lock_guard lock(m_callMutex);
+    if (m_activeContext || m_activeToken)
+        throw std::runtime_error("The IOP host is inside a guest callback");
+    archive(m_nextToken);
+}
+
 PS2IopHostAdapter::CallScope PS2IopHostAdapter::enterCall(R5900Context *context, uint8_t *rdram)
 {
     return CallScope(*this, context, rdram);

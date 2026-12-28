@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #pragma once
 
 #include "ps2x/iop/iop_host.h"
@@ -87,6 +88,9 @@ public:
     bool sendSifCommand(uint32_t commandId, const void *packet, size_t packetSize) override;
 
     void log(ps2x::iop::LogLevel level, std::string_view message) override;
+
+    void state(ps2x::StateArchive &archive);
+    void discardHostAudio() { m_audioOutput.discardBuffered(); }
 
 private:
     friend class CallScope;

@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "Common.h"
 #include "Pad.h"
 
@@ -356,6 +357,12 @@ namespace ps2_stubs
 
             return true;
         }
+    }
+
+    void statePad(ps2x::StateArchive &a)
+    {
+        std::lock_guard lock(g_padStateMutex);
+        a(g_padPorts, g_pad2Sockets);
     }
 
     void PadSyncCallback(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)

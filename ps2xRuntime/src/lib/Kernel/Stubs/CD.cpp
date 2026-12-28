@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "Common.h"
 #include "CD.h"
 #include "MPEG.h"
@@ -204,6 +205,61 @@ namespace ps2_stubs
         std::sort(snapshot.files.begin(), snapshot.files.end(), [](const CdDebugFileEntry &a, const CdDebugFileEntry &b)
                   { return a.baseLbn < b.baseLbn; });
         return snapshot;
+    }
+
+    void stateCd(ps2x::StateArchive &a)
+    {
+        struct Entry
+        {
+            std::string path;
+            uint32_t size = 0, lbn = 0, sectors = 0;
+            void state(ps2x::StateArchive &archive) { archive(path, size, lbn, sectors); }
+        };
+
+        const auto root = std::filesystem::weakly_canonical(getCdRootPath());
+        const auto inRoot = [](const std::filesystem::path &path)
+        {
+            return !path.empty() && !path.has_root_path() &&
+                   std::none_of(path.begin(), path.end(), [](const auto &part) { return part == ".."; });
+        };
+
+        a(g_cdReadCallback, g_cdReadCallbackGp, g_cdStreamTiming, g_lastCdError, g_cdMode, g_cdStreamingLbn,
+          g_cdStreamingEndLbn, g_cdInitialized, g_nextPseudoLbn);
+        std::map<std::string, Entry> entries;
+        if (!a.loading())
+        {
+            for (const auto &[key, file] : g_cdFilesByKey)
+            {
+                const auto relative = std::filesystem::weakly_canonical(file.hostPath).lexically_relative(root);
+                if (!inRoot(relative))
+                    throw std::runtime_error("CD path is outside the mounted directory");
+                entries.emplace(key, Entry{relative.generic_string(), file.sizeBytes, file.baseLbn, file.sectors});
+            }
+        }
+        a(entries);
+        if (a.loading())
+        {
+            decltype(g_cdFilesByKey) restored;
+            for (const auto &[key, entry] : entries)
+            {
+                const auto relative = std::filesystem::path(entry.path);
+                if (!inRoot(relative))
+                    throw std::runtime_error("Invalid CD path in save state");
+                const auto file = std::filesystem::weakly_canonical(root / relative);
+                if (!inRoot(file.lexically_relative(root)))
+                    throw std::runtime_error("CD path is outside the mounted directory");
+                std::error_code error;
+                const auto size = std::filesystem::file_size(file, error);
+                if (error || std::min<uint64_t>(size, UINT32_MAX) != entry.size)
+                    throw std::runtime_error("CD file differs from the save state");
+                restored.emplace(key, CdFileEntry{file, entry.size, entry.lbn, entry.sectors});
+            }
+            g_cdFilesByKey.swap(restored);
+            g_cdImageSizeValid = false;
+            g_cdLeafIndexBuilt = false;
+            g_cdLeafIndex.clear();
+            g_cdLoosePathIndex.clear();
+        }
     }
 
     void resetCdReadCallback()

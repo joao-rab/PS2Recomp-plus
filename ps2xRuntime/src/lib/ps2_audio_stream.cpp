@@ -48,6 +48,12 @@ size_t Spu2FrameRing::push(const int16_t *samples, size_t frames)
 
 size_t Spu2FrameRing::pop(int16_t *out, size_t frames)
 {
+    if (m_discardRequested.exchange(false, std::memory_order_acquire))
+    {
+        m_readIndex.store(m_discardThrough.load(std::memory_order_relaxed), std::memory_order_release);
+        m_phase = 0.0;
+        m_starving = true;
+    }
     size_t read = m_readIndex.load(std::memory_order_relaxed);
     const size_t write = m_writeIndex.load(std::memory_order_acquire);
     size_t queued = (write + m_capacity - read) % m_capacity;
@@ -291,6 +297,13 @@ namespace
         std::FILE *m_file = nullptr;
         uint32_t m_dataBytes = 0u;
     };
+}
+
+void Spu2AudioOutput::discardBuffered()
+{
+    m_impl->ring.discardQueued();
+    m_impl->compressor.reset();
+    m_impl->fastForward = false;
 }
 
 void Spu2AudioOutput::submit(const int16_t *samples, size_t frames)
