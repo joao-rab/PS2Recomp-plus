@@ -175,6 +175,18 @@ namespace
         flag("texture_replace", settings.textureReplace);
         flag("texture_dump", settings.textureDump);
         flag("state_backup", settings.stateBackup);
+        get("language", [&](auto text) { return stringValue(text, settings.language); });
+        flag("swap_confirm", settings.swapConfirm);
+        std::array<int, Actions> shortcutKeys{}, shortcutPads{};
+        for (int i = 0; i < Actions; ++i)
+        {
+            shortcutKeys[i] = settings.shortcuts[i].key;
+            shortcutPads[i] = settings.shortcuts[i].pad;
+        }
+        get("shortcut_keys", [&](auto text) { return arrayValue(text, shortcutKeys, 0, 511); });
+        get("shortcut_buttons", [&](auto text) { return arrayValue(text, shortcutPads, 0, (1 << 26) - 1); });
+        for (int i = 0; i < Actions; ++i)
+            settings.shortcuts[i] = {shortcutKeys[i], shortcutPads[i]};
         get("texture_root", [&](auto text) { return stringValue(text, settings.textureRoot) && !settings.textureRoot.empty(); });
         get("state_root", [&](auto text) { return stringValue(text, settings.stateRoot) && !settings.stateRoot.empty(); });
         for (int i = 0; i < 2; ++i)
@@ -325,6 +337,16 @@ bool ps2host::save(const Settings &s, const fs::path &path, std::string &error)
         out << "state_root = "; quoted(out, s.stateRoot); out << '\n';
         out << "memory_card_1 = "; quoted(out, s.memoryCards[0]); out << '\n';
         out << "memory_card_2 = "; quoted(out, s.memoryCards[1]); out << '\n';
+        out << "language = "; quoted(out, s.language); out << '\n';
+        out << "swap_confirm = " << s.swapConfirm << '\n';
+        std::array<int, Actions> shortcutKeys{}, shortcutPads{};
+        for (int i = 0; i < Actions; ++i)
+        {
+            shortcutKeys[i] = s.shortcuts[i].key;
+            shortcutPads[i] = s.shortcuts[i].pad;
+        }
+        printArray(out, "shortcut_keys", shortcutKeys);
+        printArray(out, "shortcut_buttons", shortcutPads);
         printArray(out, "keyboard", s.input.keys);
         printArray(out, "controller", s.input.buttons);
         out.close();

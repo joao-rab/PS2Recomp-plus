@@ -1,10 +1,14 @@
 #include "sdl_host.h"
 
+#include "host_menu.h"
+
 #if defined(PS2X_HAVE_SDL_HOST)
 #include <SDL3/SDL.h>
 
-#if defined(PS2X_HAVE_SDL_MENU)
+#include "host_shortcuts.h"
+
 #include "host_menu.h"
+#if defined(PS2X_HAVE_SDL_MENU)
 #include <imgui.h>
 #include <backends/imgui_impl_sdl3.h>
 #include <backends/imgui_impl_sdlrenderer3.h>
@@ -56,11 +60,10 @@ namespace
         ImGuiContext *context = nullptr;
         bool platformReady = false;
         bool rendererReady = false;
-        std::string message;
 
         void open()
         {
-            if (!SDL_CreateWindowAndRenderer("PS2Recomp Settings", 560, 530, SDL_WINDOW_RESIZABLE,
+            if (!SDL_CreateWindowAndRenderer("Menu", 816, 656, SDL_WINDOW_RESIZABLE,
                                              &window, &renderer))
             {
                 std::fprintf(stderr, "[sdl] Cannot open settings: %s\n", SDL_GetError());
@@ -71,6 +74,7 @@ namespace
             context = ImGui::CreateContext();
             ImGui::SetCurrentContext(context);
             ImGui::GetIO().IniFilename = nullptr;
+            ps2host::loadMenuFonts();
             platformReady = ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
             rendererReady = platformReady && ImGui_ImplSDLRenderer3_Init(renderer);
             ImGui::SetCurrentContext(previous);
@@ -105,12 +109,17 @@ namespace
         {
             if (!context || SDL_GetWindowFromEvent(&event) != window)
                 return false;
-            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
-                (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
-                 event.key.scancode == SDL_SCANCODE_F10))
+            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
             {
-                close();
+                ps2host::openMenu(false);
                 return true;
+            }
+            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !ps2host::menuCapturing())
+            {
+                if (event.key.scancode == SDL_SCANCODE_ESCAPE)
+                    ps2host::menuBack();
+                else if (event.key.scancode == SDL_SCANCODE_F1 || event.key.scancode == SDL_SCANCODE_HOME)
+                    ps2host::openMenu(false);
             }
             const auto previous = ImGui::GetCurrentContext();
             ImGui::SetCurrentContext(context);
@@ -128,16 +137,13 @@ namespace
             ImGui_ImplSDLRenderer3_NewFrame();
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
-            bool visible = true;
-            ps2host::drawMenu(runtime, visible, message, true);
+            ps2host::drawMenu(runtime);
             ImGui::Render();
             SDL_SetRenderDrawColor(renderer, 15, 15, 17, 255);
             SDL_RenderClear(renderer);
             ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
             SDL_RenderPresent(renderer);
             ImGui::SetCurrentContext(previous);
-            if (!visible)
-                close();
         }
     };
 #endif
@@ -155,8 +161,9 @@ struct SdlHost::Impl
     uint32_t textureWidth = 0, textureHeight = 0;
     bool videoReady = false, gamepadReady = false, vulkan = false;
     bool dirty = true;
-    uint8_t stateShortcuts = 0;
-    bool menuRequested = false, fastRequested = false;
+    uint32_t shortcuts = 0;
+    ps2host::ShortcutState shortcutState;
+    ps2host::Settings shortcutSettings;
     ps2host::Input inputMap;
     ps2host::Settings applied;
     SDL_Window *configuredWindow = nullptr;
@@ -296,6 +303,7 @@ void SdlHost::configure(const ps2host::Settings &settings)
         return;
     const bool fresh = host.configuredWindow != host.window;
     host.inputMap = settings.input;
+    host.shortcutSettings.shortcuts = settings.shortcuts;
     host.presentation = settings.present;
     if (host.renderer && (fresh || settings.present.sync != host.applied.present.sync))
         SDL_SetRenderVSync(host.renderer, settings.present.sync == ps2host::Sync::Off ? 0 : 1);
@@ -336,9 +344,6 @@ bool SdlHost::fullscreen() const
 {
     return m_impl->window && (SDL_GetWindowFlags(m_impl->window) & SDL_WINDOW_FULLSCREEN);
 }
-
-bool SdlHost::takeMenuRequest() { return std::exchange(m_impl->menuRequested, false); }
-bool SdlHost::takeFastRequest() { return std::exchange(m_impl->fastRequested, false); }
 
 SDL_Window *SdlHost::vulkanWindow() const
 {
@@ -403,17 +408,6 @@ bool SdlHost::pump()
             m_impl->dirty = true;
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.windowID == SDL_GetWindowID(m_impl->window))
         {
-            if (event.key.scancode == SDL_SCANCODE_F10)
-                m_impl->menuRequested = true;
-            if (event.key.scancode == SDL_SCANCODE_F5)
-                m_impl->fastRequested = true;
-            if (event.key.scancode == SDL_SCANCODE_F2)
-                m_impl->stateShortcuts |= SaveSlot;
-            if (event.key.scancode == SDL_SCANCODE_F3)
-                m_impl->stateShortcuts |= NextSlot;
-            if (event.key.scancode == SDL_SCANCODE_F4)
-                m_impl->stateShortcuts |= LoadSlot;
-
             if (event.key.scancode == SDL_SCANCODE_RETURN && (event.key.mod & SDL_KMOD_ALT))
             {
                 SDL_SetWindowFullscreen(m_impl->window,
@@ -450,10 +444,41 @@ bool SdlHost::pump()
         next[0].axes[3] = digitalAxis(SDL_SCANCODE_W, SDL_SCANCODE_S, next[0].axes[3]);
     }
 
+    {
+        uint32_t pad = 0;
+        for (auto *gamepad : m_impl->gamepads)
+        {
+            if (!gamepad)
+                continue;
+            for (const ps2host::PadId &p : ps2host::kPads)
+                if (p.button < SDL_GAMEPAD_BUTTON_COUNT && SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(p.button)))
+                    pad |= 1u << p.button;
+            if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8192)
+                pad |= 1u << 24;
+            if (SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8192)
+                pad |= 1u << 25;
+        }
+        const bool focused = SDL_GetKeyboardFocus() == m_impl->window;
+        int count = 0;
+        const bool *keys = SDL_GetKeyboardState(&count);
+        const uint32_t pressedNow = m_impl->shortcutState.take(
+            m_impl->shortcutSettings, [&](int code) { return focused && code < count && keys[code]; }, pad);
+        // With the menu's window in use, its own events and pages do this.
+        if (!ps2host::menuCapturing())
+            m_impl->shortcuts |= pressedNow;
+    }
+    // Nothing pressed over the menu reaches the game once it goes on.
+    if (ps2host::menu().open)
+    {
+        pressed = {};
+        for (auto &sample : next)
+            sample = {};
+    }
+
     std::lock_guard lock(m_impl->inputMutex);
     for (int port = 0; port < kPortCount; ++port)
     {
-        if (disconnected[port])
+        if (disconnected[port] || ps2host::menu().open)
             m_impl->taps[port] = 0;
         m_impl->taps[port] |= pressed[port] | (next[port].held & ~m_impl->input[port].held);
     }
@@ -465,12 +490,16 @@ void SdlHost::drawSettings(PS2Runtime &runtime)
 {
 #if defined(PS2X_HAVE_SDL_MENU)
     auto &window = m_impl->settingsWindow;
-    if (takeMenuRequest())
+    if (ps2host::menu().open != (window.window != nullptr))
     {
         if (window.window)
             window.close();
         else
+        {
             window.open();
+            if (!window.window)
+                ps2host::openMenu(false);
+        }
     }
     window.draw(runtime);
 #else
@@ -478,9 +507,9 @@ void SdlHost::drawSettings(PS2Runtime &runtime)
 #endif
 }
 
-uint8_t SdlHost::takeStateShortcuts()
+uint32_t SdlHost::takeShortcuts()
 {
-    return std::exchange(m_impl->stateShortcuts, 0);
+    return std::exchange(m_impl->shortcuts, 0u);
 }
 
 bool SdlHost::readPad(int port, uint8_t *data, size_t size)
@@ -557,7 +586,22 @@ void SdlHost::present(const uint8_t *rgba, uint32_t width, uint32_t height)
 }
 
 
+
+std::string ps2host::systemLanguageCode()
+{
+    std::string code = "en";
+    int count = 0;
+    if (SDL_Locale **list = SDL_GetPreferredLocales(&count))
+    {
+        if (count > 0 && list[0]->language)
+            code = list[0]->language;
+        SDL_free(list);
+    }
+    return code;
+}
+
 #else
+std::string ps2host::systemLanguageCode() { return "en"; }
 struct SdlHost::Impl {};
 SdlHost::~SdlHost() = default;
 
@@ -567,10 +611,8 @@ void SdlHost::rememberWindow(ps2host::Settings &) const {}
 void SdlHost::setWindowPosition(int, int) {}
 bool SdlHost::hasFocus() const { return false; }
 bool SdlHost::fullscreen() const { return false; }
-bool SdlHost::takeMenuRequest() { return false; }
-bool SdlHost::takeFastRequest() { return false; }
 bool SdlHost::usePixelPresentation() { return false; }
-uint8_t SdlHost::takeStateShortcuts() { return 0; }
+uint32_t SdlHost::takeShortcuts() { return 0; }
 bool SdlHost::pump() { return false; }
 void SdlHost::drawSettings(PS2Runtime &) {}
 void SdlHost::present(const uint8_t *, uint32_t, uint32_t) {}

@@ -17,16 +17,14 @@ public:
     static std::unique_ptr<SdlHost> create(const char *title, int width, int height, bool vulkan);
     ~SdlHost();
 
-    enum StateShortcut : uint8_t { SaveSlot = 1u, NextSlot = 2u, LoadSlot = 4u };
-    uint8_t takeStateShortcuts();
+    // The program shortcuts pressed since the last call: bits of ps2host::Action, and ps2host::kEsc.
+    uint32_t takeShortcuts();
 
     void configure(const ps2host::Settings &settings);
     void rememberWindow(ps2host::Settings &settings) const;
     void setWindowPosition(int x, int y);
     [[nodiscard]] bool hasFocus() const;
     [[nodiscard]] bool fullscreen() const;
-    [[nodiscard]] bool takeMenuRequest();
-    [[nodiscard]] bool takeFastRequest();
     bool usePixelPresentation();
     bool pump();
     void drawSettings(PS2Runtime &runtime);

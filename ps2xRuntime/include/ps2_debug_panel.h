@@ -18,9 +18,7 @@ public:
 
 private:
     bool m_initialized = false;
-    bool m_visible = true;
-    bool m_menuOpen = false;
-    std::string m_settingsMessage;
+    bool m_visible = false; // F9
     bool m_showRegisters = true;
     unsigned int m_memoryAddress = 0x00100000u;
     unsigned int m_memoryBytes = 0x100u;

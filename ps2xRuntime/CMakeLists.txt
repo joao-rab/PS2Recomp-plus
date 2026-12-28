@@ -393,6 +393,7 @@ add_library(ps2_runtime STATIC
     src/lib/host_clock.cpp
     src/lib/host/sdl_host.cpp
     src/lib/host/ps2_host_settings.cpp
+    src/lib/host/host_menu_state.cpp
     src/lib/gs/gs_trace.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp

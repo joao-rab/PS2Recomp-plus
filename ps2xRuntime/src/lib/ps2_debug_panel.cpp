@@ -2182,7 +2182,10 @@ void PS2DebugPanel::initialize()
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
     if (!m_initialized)
     {
-        rlImGuiSetup(true);
+        rlImGuiBeginInitImGui();
+        ImGui::StyleColorsDark();
+        ps2host::loadMenuFonts();
+        rlImGuiEndInitImGui();
         m_initialized = true;
     }
 #endif
@@ -2207,22 +2210,20 @@ void PS2DebugPanel::draw(PS2Runtime &runtime)
         return;
     }
 
-    if (IsKeyPressed(KEY_F1))
+    if (IsKeyPressed(KEY_F9))
     {
         toggleVisible();
     }
 
-    if (IsKeyPressed(KEY_F10))
-        m_menuOpen = !m_menuOpen;
-
-    if (!m_visible && !m_menuOpen)
+    const bool menuOpen = ps2host::menu().open;
+    if (!m_visible && !menuOpen)
     {
         return;
     }
 
     rlImGuiBegin();
 
-    if (m_visible)
+    if (m_visible && !menuOpen)
     {
         ImGui::SetNextWindowSize(ImVec2(780.0f, 620.0f), ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Runtime Debugger", &m_visible, ImGuiWindowFlags_MenuBar))
@@ -2309,7 +2310,7 @@ void PS2DebugPanel::draw(PS2Runtime &runtime)
         }
         ImGui::End();
     }
-    ps2host::drawMenu(runtime, m_menuOpen, m_settingsMessage);
+    ps2host::drawMenu(runtime);
 
     rlImGuiEnd();
 #else

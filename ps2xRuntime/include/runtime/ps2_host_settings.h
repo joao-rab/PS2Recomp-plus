@@ -51,8 +51,21 @@ namespace ps2host
         int deadzone = 0;
     };
 
+    // The program's own shortcuts, in the order of the settings file.
+    enum Action { ActMenu, ActFast, ActFullscreen, ActScale, ActFps, ActMute, ActTextures, ActDump, ActSaveState, ActNextSlot, ActLoadState, Actions };
+    struct Shortcut
+    {
+        int key = 0; // SDL scancode
+        int pad = 0; // bits of SDL gamepad buttons: one, or two held together
+    };
+
     struct Settings
     {
+        std::string language; // of the menus; empty: the system's
+        bool swapConfirm = false;
+        // Menu, fast forward (Tab, Select+R3), fullscreen, resolution, frame rate, mute, textures, dump, save, next, load.
+        std::array<Shortcut, Actions> shortcuts{{{58, 1 << 5}, {43, (1 << 4) | (1 << 8)}, {68, 0}, {63, 0}, {64, 0}, {16, 0},
+                                                 {62, 0}, {67, 0}, {59, 0}, {60, 0}, {61, 0}}};
         WindowHost host = WindowHost::Raylib;
         Backend backend = Backend::Cpu;
         int width = 0, height = 0;

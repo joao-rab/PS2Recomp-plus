@@ -1,3 +1,4 @@
+#include "lib/host/host_menu.h"
 #include "ps2_runtime.h"
 #include "games_database.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
@@ -214,6 +215,7 @@ int main(int argc, char *argv[])
 
         std::string windowTitle = "PS2-Recomp | ";
         const char *gameName = getGameName(normalizedId);
+        ps2host::menu().title = gameName ? gameName : elfName;
 
 #if !defined(PLATFORM_VITA)
         if (gameName)
@@ -273,6 +275,8 @@ int main(int argc, char *argv[])
 #ifdef _DEBUG
         ps2_log::print_saved_location();
 #endif
+        if (ps2host::menu().restart)
+            ps2host::startAgain(argv);
         return 0;
     }
     catch (const std::exception &e)

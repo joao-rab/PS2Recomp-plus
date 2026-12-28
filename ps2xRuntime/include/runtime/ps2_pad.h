@@ -19,6 +19,7 @@ namespace ps2_pad
 }
 
 class SdlHost;
+namespace ps2host { struct Input; }
 
 class PSPadBackend
 {
@@ -29,9 +30,11 @@ public:
     bool readState(int port, int slot, uint8_t *data, size_t size);
     void setHeadless(bool headless) { m_headless = headless; }
     void setSdlHost(SdlHost *host) { m_sdlHost = host; }
+    void setInput(const ps2host::Input *input) { m_input = input; }
 
 private:
     SdlHost *m_sdlHost = nullptr;
+    const ps2host::Input *m_input = nullptr;
     bool m_headless = false;
 };
 

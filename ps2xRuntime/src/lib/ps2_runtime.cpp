@@ -1,3 +1,5 @@
+#include "host/host_menu.h"
+#include "host/host_shortcuts.h"
 #include "runtime/savestate.h"
 #include "ps2x/iop/state_archive.h"
 #include "ps2_runtime.h"
@@ -904,10 +906,12 @@ bool PS2Runtime::initialize(const char *title)
                 std::cerr << "[sdl] Desktop host unavailable, using raylib" << std::endl;
         }
         m_padBackend.setSdlHost(m_sdlHost.get());
+        m_padBackend.setInput(&m_hostSettings.input);
         if (!m_sdlHost)
         {
             SetConfigFlags(FLAG_WINDOW_RESIZABLE);
             InitWindow(width, height, title);
+            SetExitKey(KEY_NULL); // Esc opens the menu
         }
         if (m_hostSettings.rememberPosition)
         {
@@ -2968,6 +2972,7 @@ void PS2Runtime::run()
     const auto profileStart = std::chrono::steady_clock::now();
     auto nextSample = profileStart;
     uint64_t hostUpdates = 0;
+    ps2host::ShortcutState shortcutState;
     const auto sampleProfile = [&](bool final)
     {
         const auto now = std::chrono::steady_clock::now();
@@ -3002,16 +3007,52 @@ void PS2Runtime::run()
         }
         gameThreadFinished.store(true, std::memory_order_release); });
 
-    const auto handleStateShortcuts = [&](uint8_t shortcuts)
+    const auto handleShortcuts = [&](uint32_t pressed)
     {
-        if (shortcuts & SdlHost::NextSlot)
+        using namespace ps2host;
+        const auto hit = [&](Action action) { return (pressed & (1u << action)) != 0; };
+        if (!pressed)
+            return;
+        if (pressed & kEsc)
+        {
+            if (menu().open)
+                menuBack();
+            else
+                openMenu(true);
+        }
+        else if (hit(ActMenu))
+            openMenu(!menu().open);
+        if (menu().open)
+            return;
+        bool changed = false;
+        if (hit(ActFast))
+            toggleFastForward();
+        if (hit(ActFullscreen))
+            m_hostSettings.fullscreen = !m_hostSettings.fullscreen, changed = true;
+        if (hit(ActScale))
+            m_hostSettings.scale = m_hostSettings.scale >= 4 ? 1 : m_hostSettings.scale * 2, changed = true;
+        if (hit(ActFps))
+            m_hostSettings.showFps = !m_hostSettings.showFps, changed = true;
+        if (hit(ActMute))
+            m_hostSettings.mute = !m_hostSettings.mute, changed = true;
+        if (hit(ActTextures))
+            m_hostSettings.textureReplace = !m_hostSettings.textureReplace, changed = true;
+        if (hit(ActDump))
+            m_hostSettings.textureDump = !m_hostSettings.textureDump, changed = true;
+        if (changed)
+        {
+            applyHostSettings();
+            if (const std::string said = saveHostSettings(); said.rfind("Saved", 0) != 0)
+                std::cerr << "[settings] " << said << '\n';
+        }
+        if (hit(ActNextSlot))
         {
             m_stateSlot = (m_stateSlot + 1u) % SaveStateManager::Slots;
             std::cout << "[save-state] Selected slot " << m_stateSlot + 1u << '\n';
         }
-        if (shortcuts & SdlHost::SaveSlot)
+        if (hit(ActSaveState))
             m_saveStates->save(m_stateSlot);
-        else if (shortcuts & SdlHost::LoadSlot)
+        else if (hit(ActLoadState))
             m_saveStates->load(m_stateSlot);
     };
 
@@ -3056,11 +3097,12 @@ void PS2Runtime::run()
         {
             if (!m_sdlHost->pump())
                 break;
-            handleStateShortcuts(m_sdlHost->takeStateShortcuts());
+            handleShortcuts(m_sdlHost->takeShortcuts());
             m_sdlHost->drawSettings(*this);
-            if (m_sdlHost->takeFastRequest())
-                toggleFastForward();
-            m_eeScheduler->setHostPaused(m_hostSettings.pauseUnfocused && !m_sdlHost->hasFocus());
+            if (ps2host::menu().quit)
+                break;
+            m_eeScheduler->setHostPaused(ps2host::menu().open ||
+                                         (m_hostSettings.pauseUnfocused && !m_sdlHost->hasFocus()));
             if (nativeVulkan)
             {
                 uint32_t width = 0, height = 0;
@@ -3089,12 +3131,32 @@ void PS2Runtime::run()
             continue;
         }
 
-        if (IsKeyPressed(KEY_F5))
-            toggleFastForward();
-        m_eeScheduler->setHostPaused(m_hostSettings.pauseUnfocused && !IsWindowFocused());
-        handleStateShortcuts((IsKeyPressed(KEY_F2) ? SdlHost::SaveSlot : 0u) |
-                             (IsKeyPressed(KEY_F3) ? SdlHost::NextSlot : 0u) |
-                             (IsKeyPressed(KEY_F4) ? SdlHost::LoadSlot : 0u));
+        {
+            uint32_t pad = 0;
+            if (IsGamepadAvailable(0))
+                for (const ps2host::PadId &p : ps2host::kPads)
+                    if (IsGamepadButtonDown(0, p.raylib))
+                        pad |= 1u << p.button;
+            const uint32_t pressed = shortcutState.take(
+                m_hostSettings,
+                [](int code)
+                {
+                    for (const ps2host::KeyId &k : ps2host::kKeys)
+                        if (k.scancode == code)
+                            return IsKeyDown(k.raylib);
+                    return false;
+                },
+                pad);
+            if (!ps2host::menuCapturing())
+                handleShortcuts(pressed);
+        }
+        if (ps2host::menu().quit)
+        {
+            requestStop();
+            break;
+        }
+        m_eeScheduler->setHostPaused(ps2host::menu().open ||
+                                     (m_hostSettings.pauseUnfocused && !IsWindowFocused()));
         PS2_IF_AGRESSIVE_LOGS({
             tick++;
             if ((tick % 120) == 0)
