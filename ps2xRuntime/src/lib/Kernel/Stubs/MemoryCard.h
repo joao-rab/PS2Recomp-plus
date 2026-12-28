@@ -37,6 +37,17 @@ namespace ps2_stubs
     };
 
     MemoryCardDebugSnapshot getMemoryCardDebugSnapshot();
+    // For the menu: the cards are PCSX2's .ps2 files, in the memcards folder.
+    struct MemoryCardStatus
+    {
+        std::string name;
+        bool present = false, formatted = false;
+        uint32_t freeKb = 0;
+    };
+    void chooseMemoryCard(int port, const std::string &name); // a file there; empty: the folder mc0 or mc1
+    MemoryCardStatus memoryCardStatus(int port);
+    std::vector<std::string> memoryCardFiles();
+    std::string newMemoryCard(); // blank and formatted; its name, or empty if it could not be made
     void sceMcChangeThreadPriority(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     void sceMcChdir(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     void sceMcClose(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);

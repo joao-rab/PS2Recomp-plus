@@ -177,6 +177,19 @@ namespace
         flag("state_backup", settings.stateBackup);
         get("texture_root", [&](auto text) { return stringValue(text, settings.textureRoot) && !settings.textureRoot.empty(); });
         get("state_root", [&](auto text) { return stringValue(text, settings.stateRoot) && !settings.stateRoot.empty(); });
+        for (int i = 0; i < 2; ++i)
+        {
+            const std::string key = "memory_card_" + std::to_string(i + 1);
+            get(key.c_str(), [&](std::string_view text)
+            {
+                std::string name;
+                // A file name only: the card always lives in the memcards folder.
+                if (!stringValue(text, name) || name.find_first_of("/\\:") != std::string::npos)
+                    return false;
+                settings.memoryCards[i] = name;
+                return true;
+            });
+        }
         get("keyboard", [&](auto text) { return arrayValue(text, settings.input.keys, -1, 511); });
         get("controller", [&](auto text) { return arrayValue(text, settings.input.buttons, -1, 25); });
         return error.empty();
@@ -310,6 +323,8 @@ bool ps2host::save(const Settings &s, const fs::path &path, std::string &error)
             << "state_backup = " << s.stateBackup << "\ndeadzone = " << s.input.deadzone << '\n';
         out << "texture_root = "; quoted(out, s.textureRoot); out << '\n';
         out << "state_root = "; quoted(out, s.stateRoot); out << '\n';
+        out << "memory_card_1 = "; quoted(out, s.memoryCards[0]); out << '\n';
+        out << "memory_card_2 = "; quoted(out, s.memoryCards[1]); out << '\n';
         printArray(out, "keyboard", s.input.keys);
         printArray(out, "controller", s.input.buttons);
         out.close();

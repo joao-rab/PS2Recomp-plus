@@ -6,6 +6,7 @@
 #include "ps2_syscalls.h"
 #include "game_overrides.h"
 #include "games_database.h"
+#include "Kernel/Stubs/MemoryCard.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
@@ -2798,6 +2799,9 @@ void PS2Runtime::applyHostSettings()
     hostclock::setSpeedPercent(unsigned(m_fastForward ? next.fastSpeed : next.speed));
     hostclock::setVolumePercent(next.mute ? 0u : unsigned(next.volume));
     m_saveStates->setKeepBackup(next.stateBackup);
+    for (int port = 0; port < 2; ++port)
+        if (!m_settingsApplied || next.memoryCards[port] != old.memoryCards[port])
+            ps2_stubs::chooseMemoryCard(port, next.memoryCards[port]);
     if (!m_settingsApplied || next.scale != old.scale)
         m_gs.setVulkanScale(next.scale);
     if (!m_settingsApplied || next.textureFilter != old.textureFilter)

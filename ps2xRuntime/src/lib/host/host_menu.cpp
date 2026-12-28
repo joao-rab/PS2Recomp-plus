@@ -2,6 +2,7 @@
 
 #include "ps2_runtime.h"
 #include "runtime/savestate.h"
+#include "../Kernel/Stubs/MemoryCard.h"
 
 #include <imgui.h>
 
@@ -97,6 +98,54 @@ namespace ps2host
                                                "Slot is compatible." : "Slot is incompatible.";
                     }
                     ImGui::TextUnformatted(runtime.saveStateStatus().c_str());
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Memory cards"))
+                {
+                    for (int port = 0; port < 2; ++port)
+                    {
+                        auto &chosen = settings.memoryCards[port];
+                        // One card cannot be in both slots: the other one takes what was here.
+                        const auto pick = [&](const std::string &name)
+                        {
+                            auto &other = settings.memoryCards[1 - port];
+                            if (!name.empty() && other == name)
+                                other = chosen;
+                            chosen = name;
+                            changed = true;
+                        };
+                        ImGui::PushID(port);
+                        if (ImGui::BeginCombo(port ? "Slot 2" : "Slot 1", chosen.empty() ? "Folder" : chosen.c_str()))
+                        {
+                            if (ImGui::Selectable("Folder", chosen.empty()))
+                                pick({});
+                            for (const std::string &name : ps2_stubs::memoryCardFiles())
+                                if (ImGui::Selectable(name.c_str(), name == chosen))
+                                    pick(name);
+                            if (ImGui::Selectable("New card (8 MB)"))
+                            {
+                                const std::string name = ps2_stubs::newMemoryCard();
+                                if (name.empty())
+                                    message = "The card could not be made.";
+                                else
+                                    pick(name);
+                            }
+                            ImGui::EndCombo();
+                        }
+                        if (!chosen.empty())
+                        {
+                            const auto status = ps2_stubs::memoryCardStatus(port);
+                            if (!status.present)
+                                ImGui::TextUnformatted("Not usable");
+                            else if (!status.formatted)
+                                ImGui::TextUnformatted("Not formatted");
+                            else
+                                ImGui::Text("%u KB free", status.freeKb);
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::TextWrapped("PCSX2 .ps2 files in the memcards folder. A backup goes to memcards/backups "
+                                       "before the first save of each session.");
                     ImGui::EndTabItem();
                 }
                 if (ImGui::BeginTabItem("SDL input"))

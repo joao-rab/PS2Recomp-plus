@@ -65,6 +65,8 @@ namespace ps2host
         bool textureReplace = false, textureDump = false, stateBackup = false;
         std::string textureRoot = "textures";
         std::string stateRoot = "states";
+        // .ps2 files in the memcards folder beside the ELF; empty: the folder mc0 or mc1.
+        std::array<std::string, 2> memoryCards{"Mcd001.ps2", "Mcd002.ps2"};
         Input input;
     };
 

@@ -1,6 +1,8 @@
 #include "ps2x/iop/state_archive.h"
+#include <array>
 #include "Common.h"
 #include "MemoryCard.h"
+#include "../../mc_card.h"
 
 namespace ps2_stubs
 {
@@ -26,6 +28,8 @@ namespace ps2_stubs
         constexpr int32_t kMcResultSucceed = 0;
         constexpr int32_t kMcResultChangedCard = -1;
         constexpr int32_t kMcResultNoFormat = -2;
+        constexpr int32_t kMcResultFullDevice = -3;
+        constexpr int32_t kMcResultNoCard = -10;
         constexpr int32_t kMcResultNoEntry = -4;
         constexpr int32_t kMcResultDeniedPermit = -5;
         constexpr int32_t kMcResultNotEmpty = -6;
@@ -75,6 +79,11 @@ namespace ps2_stubs
             FILE *file = nullptr;
             int32_t port = 0;
             std::filesystem::path hostPath;
+            // On a card in a file: the whole of it is held here and goes to the card when it is closed or flushed.
+            bool onCard = false, canRead = true, canWrite = false, append = false, dirty = false;
+            std::string cardPath;
+            std::vector<uint8_t> data;
+            size_t position = 0;
         };
 
         struct McPortState
@@ -91,7 +100,7 @@ namespace ps2_stubs
         std::unordered_map<int32_t, McOpenFile> g_mcFiles;
         std::array<McPortState, 2> g_mcPorts{};
         int32_t g_cvMcFileCursor = 0;
-        std::array<size_t, 2> g_mcNextEntry{};
+        std::array<size_t, 2> g_mcNextEntry{}; // where the next sceMcGetDir goes on
 
         constexpr int32_t kCvMcSaveFileBytes = 0x838;
         constexpr int32_t kCvMcConfigFileBytes = 0x34;
@@ -369,10 +378,13 @@ namespace ps2_stubs
             g_mcCommandPending = true;
         }
 
+        int32_t storeMcFileLocked(McOpenFile &f);
+
         void closeMcFilesLocked()
         {
             for (auto &[fd, openFile] : g_mcFiles)
             {
+                (void)storeMcFileLocked(openFile);
                 if (openFile.file)
                 {
                     std::fclose(openFile.file);
@@ -401,9 +413,9 @@ namespace ps2_stubs
             }
         }
 
-        int32_t allocateMcFdLocked(FILE *file, int32_t port, const std::filesystem::path &hostPath)
+        int32_t allocateMcFdLocked(McOpenFile open)
         {
-            if (!file)
+            if (!open.file && !open.onCard)
             {
                 return kMcResultDeniedPermit;
             }
@@ -425,7 +437,7 @@ namespace ps2_stubs
                     continue;
                 }
 
-                g_mcFiles.emplace(fd, McOpenFile{file, port, hostPath});
+                g_mcFiles.emplace(fd, std::move(open));
                 return fd;
             }
 
@@ -478,6 +490,254 @@ namespace ps2_stubs
 
             return std::fopen(hostPath.string().c_str(), mode);
         }
+
+        // ---- cards in a file: memcards/Mcd001.ps2 and the like. Without a name, the port is a folder (mc0, mc1).
+        struct McCardSlot
+        {
+            std::string wanted, name;
+            bool tried = false, swapped = false;
+            mccard::Card card;
+            std::chrono::steady_clock::time_point checked{};
+        };
+        std::array<McCardSlot, 2> g_mcCards;
+
+        std::filesystem::path mcCardFolder() { return getMcRootPath(0).parent_path() / "memcards"; }
+        std::filesystem::path mcCardFile(const std::string &name) { return mcCardFolder() / std::filesystem::path(std::u8string(name.begin(), name.end())); }
+
+        // The first time the card is needed: a new one, with what the port's folder held.
+        void makeMcCardLocked(int32_t port, const std::filesystem::path &file)
+        {
+            std::string why;
+            if (!mccard::Card::create(file, why))
+            {
+                std::cerr << "[mc] " << file.string() << ": " << why << std::endl;
+                return;
+            }
+            mccard::Card card;
+            if (!card.open(file))
+                return;
+            unsigned files = 0u;
+            std::error_code ec;
+            for (const auto &save : std::filesystem::directory_iterator(getMcRootPath(port), ec))
+            {
+                std::error_code inner;
+                if (!save.is_directory(inner))
+                    continue;
+                const std::string directory = "/" + save.path().filename().string();
+                if (card.makeDirectory(directory) != mccard::Result::Ok)
+                    continue;
+                for (const auto &f : std::filesystem::directory_iterator(save.path(), inner))
+                {
+                    if (!f.is_regular_file())
+                        continue;
+                    std::ifstream in(f.path(), std::ios::binary);
+                    const std::vector<uint8_t> data{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+                    files += card.write(directory + "/" + f.path().filename().string(), data) == mccard::Result::Ok;
+                }
+            }
+            std::cerr << "[mc] created " << file.string() << " with " << files << " files from the folder" << std::endl;
+        }
+
+        bool mcPortBusyLocked(int32_t port)
+        {
+            return std::any_of(g_mcFiles.begin(), g_mcFiles.end(), [&](const auto &f) { return f.second.port == port; });
+        }
+
+        // The slot, if the port has a card in a file; the card in it may still be missing or unreadable (card.open()).
+        McCardSlot *mcCardSlotLocked(int32_t port)
+        {
+            if (port < 0 || port >= static_cast<int32_t>(g_mcCards.size()))
+                return nullptr;
+            McCardSlot &s = g_mcCards[static_cast<size_t>(port)];
+            if (s.wanted.empty())
+                return nullptr;
+            const auto now = std::chrono::steady_clock::now();
+            bool load = !s.tried || s.wanted != s.name;
+            if (!load && now - s.checked > std::chrono::seconds(1))
+            {
+                s.checked = now;
+                std::error_code ec;
+                load = s.card.open() ? s.card.changedOutside() : std::filesystem::exists(mcCardFile(s.name), ec);
+            }
+            if (load && !mcPortBusyLocked(port))
+            {
+                const bool first = !s.tried;
+                const std::filesystem::path file = mcCardFile(s.wanted);
+                std::error_code ec;
+                if (first && !std::filesystem::exists(file, ec) && (s.wanted == "Mcd001.ps2" || s.wanted == "Mcd002.ps2"))
+                    makeMcCardLocked(port, file);
+                s.name = s.wanted;
+                s.tried = true;
+                s.checked = now;
+                const std::string before = s.card.why();
+                const bool good = s.card.open(file);
+                if (good)
+                    s.card.keepCopyAt(mcCardFolder() / "backups" / (file.stem().string() + file.extension().string()));
+                // The console says so once when another card is put in.
+                if (!first)
+                {
+                    s.swapped = good;
+                    g_mcPorts[static_cast<size_t>(port)].currentDir = "/";
+                }
+                if (good || before != s.card.why())
+                    std::cerr << "[mc] slot " << port + 1 << ": " << s.name << (good ? s.card.formatted() ? " in use" : " in use, not formatted" : ": " + s.card.why()) << std::endl;
+            }
+            return &s;
+        }
+
+        // What a command answers before it looks at the card: 0 when it can go on.
+        int32_t mcCardReady(const McCardSlot &s)
+        {
+            return !s.card.open() ? kMcResultNoCard : !s.card.formatted() ? kMcResultNoFormat : kMcResultSucceed;
+        }
+
+        int32_t mcResultOf(mccard::Result r)
+        {
+            switch (r)
+            {
+            case mccard::Result::Ok: return kMcResultSucceed;
+            case mccard::Result::NoEntry: return kMcResultNoEntry;
+            case mccard::Result::NotEmpty: return kMcResultNotEmpty;
+            case mccard::Result::Full: return kMcResultFullDevice;
+            default: return kMcResultDeniedPermit;
+            }
+        }
+
+        int32_t storeMcFileLocked(McOpenFile &f)
+        {
+            if (!f.onCard || !f.dirty)
+                return kMcResultSucceed;
+            McCardSlot &s = g_mcCards[static_cast<size_t>(f.port)];
+            const mccard::Result r = s.card.write(f.cardPath, f.data);
+            if (r == mccard::Result::Ok)
+                f.dirty = false;
+            else
+                std::cerr << "[mc] slot " << f.port + 1 << ": " << f.cardPath << " was not saved: " << (r == mccard::Result::Full ? "no room" : s.card.why()) << std::endl;
+            return mcResultOf(r);
+        }
+
+        int32_t openMcCardFileLocked(McCardSlot &s, int32_t port, const std::string &path, uint32_t flags)
+        {
+            mccard::Entry entry;
+            const bool exists = s.card.find(path, entry);
+            if (path == "/" || (exists && entry.directory()))
+                return kMcResultDeniedPermit;
+            if (!exists)
+            {
+                if (!(flags & PS2_FIO_O_CREAT))
+                    return kMcResultNoEntry;
+                if (const mccard::Result r = s.card.write(path, {}); r != mccard::Result::Ok)
+                    return mcResultOf(r);
+            }
+            const uint32_t access = flags & PS2_FIO_O_RDWR;
+            McOpenFile f;
+            f.port = port;
+            f.onCard = true;
+            f.cardPath = path;
+            f.canRead = access != PS2_FIO_O_WRONLY;
+            f.canWrite = access == PS2_FIO_O_WRONLY || access == PS2_FIO_O_RDWR;
+            f.append = (flags & PS2_FIO_O_APPEND) != 0u;
+            if (exists && !(f.canWrite && (flags & PS2_FIO_O_TRUNC)))
+                f.data = s.card.read(entry);
+            else
+                f.dirty = exists;
+            return allocateMcFdLocked(std::move(f));
+        }
+
+        int32_t listMcCardLocked(McCardSlot &s, int32_t port, const std::string &query, bool start, int32_t most, uint8_t *table)
+        {
+            std::string directory = query, pattern = "*";
+            mccard::Entry entry;
+            if (!s.card.find(query, entry) || !entry.directory())
+            {
+                const size_t slash = query.find_last_of('/');
+                directory = slash ? query.substr(0, slash) : "/";
+                pattern = query.substr(slash + 1u);
+                if (!s.card.find(directory, entry) || !entry.directory())
+                    return kMcResultNoEntry;
+            }
+            std::vector<SceMcTblGetDir> entries;
+            for (const mccard::Entry &e : s.card.list(directory))
+            {
+                if (!wildcardMatch(pattern, e.name))
+                    continue;
+                SceMcTblGetDir out{};
+                std::memcpy(&out._Create, e.created.data(), 8);
+                std::memcpy(&out._Modify, e.modified.data(), 8);
+                out.FileSizeByte = e.length;
+                out.AttrFile = e.mode;
+                out.Reserve2 = e.attributes;
+                std::memcpy(out.EntryName, e.name.data(), std::min<size_t>(e.name.size(), 31u));
+                entries.push_back(out);
+            }
+            // As for a folder: a negative maximum only counts, and the table is left alone.
+            size_t &next = g_mcNextEntry[static_cast<size_t>(port)];
+            if (start)
+                next = 0u;
+            entries.erase(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(std::min(next, entries.size())));
+            if (most < 0)
+                return static_cast<int32_t>(entries.size());
+            const size_t count = std::min(entries.size(), static_cast<size_t>(most));
+            next += count;
+            if (count && table)
+                std::memcpy(table, entries.data(), count * sizeof(SceMcTblGetDir));
+            return static_cast<int32_t>(count);
+        }
+    }
+
+    void chooseMemoryCard(int port, const std::string &name)
+    {
+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
+        if (port >= 0 && port < 2)
+            g_mcCards[static_cast<size_t>(port)].wanted = name;
+    }
+
+    MemoryCardStatus memoryCardStatus(int port)
+    {
+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
+        MemoryCardStatus out;
+        if (const McCardSlot *s = mcCardSlotLocked(port))
+        {
+            out.name = s->name;
+            out.present = s->card.open();
+            out.formatted = s->card.formatted();
+            out.freeKb = s->card.freeClusters();
+        }
+        return out;
+    }
+
+    std::vector<std::string> memoryCardFiles()
+    {
+        std::vector<std::string> names;
+        std::error_code ec;
+        for (const auto &f : std::filesystem::directory_iterator(mcCardFolder(), ec))
+        {
+            std::error_code inner;
+            if (!f.is_regular_file(inner) || toLowerAscii(f.path().extension().string()) != ".ps2")
+                continue;
+            const std::u8string name = f.path().filename().u8string();
+            names.emplace_back(name.begin(), name.end());
+        }
+        std::sort(names.begin(), names.end());
+        return names;
+    }
+
+    std::string newMemoryCard()
+    {
+        for (int i = 1; i < 1000; ++i)
+        {
+            char name[16];
+            std::snprintf(name, sizeof(name), "Mcd%03d.ps2", i);
+            std::error_code ec;
+            if (std::filesystem::exists(mcCardFile(name), ec))
+                continue;
+            std::string why;
+            if (mccard::Card::create(mcCardFile(name), why))
+                return name;
+            std::cerr << "[mc] " << name << ": " << why << std::endl;
+            break;
+        }
+        return {};
     }
 
     MemoryCardDebugSnapshot getMemoryCardDebugSnapshot()
@@ -532,8 +792,22 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
+                McCardSlot *slotCard = mcCardSlotLocked(port);
                 currentDir = state.currentDir;
-                if (!state.formatted)
+                if (slotCard)
+                {
+                    result = mcCardReady(*slotCard);
+                    const std::string wanted = requestedDir.empty() ? state.currentDir : normalizeGuestMcPathLocked(port, requestedDir);
+                    mccard::Entry entry;
+                    if (result == kMcResultSucceed)
+                    {
+                        if (slotCard->card.find(wanted, entry) && entry.directory())
+                            state.currentDir = currentDir = wanted;
+                        else
+                            result = kMcResultNoEntry;
+                    }
+                }
+                else if (!state.formatted)
                 {
                     result = kMcResultNoFormat;
                 }
@@ -572,7 +846,11 @@ namespace ps2_stubs
             auto it = g_mcFiles.find(fd);
             if (it != g_mcFiles.end())
             {
-                if (!it->second.file || std::fclose(it->second.file) == 0)
+                if (it->second.onCard)
+                {
+                    result = storeMcFileLocked(it->second);
+                }
+                else if (!it->second.file || std::fclose(it->second.file) == 0)
                 {
                     result = kMcResultSucceed;
                 }
@@ -595,7 +873,15 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
-                if (!state.formatted)
+                if (McCardSlot *slotCard = mcCardSlotLocked(port))
+                {
+                    result = mcCardReady(*slotCard);
+                    if (result == kMcResultSucceed)
+                    {
+                        result = mcResultOf(slotCard->card.remove(normalizeGuestMcPathLocked(port, path)));
+                    }
+                }
+                else if (!state.formatted)
                 {
                     result = kMcResultNoFormat;
                 }
@@ -640,7 +926,6 @@ namespace ps2_stubs
             g_mcLastCmd = 0;
             g_mcLastResult = 0;
             g_mcCommandPending = false;
-            g_mcNextEntry.fill(0u);
             for (McPortState &state : g_mcPorts)
             {
                 state.currentDir = "/";
@@ -658,7 +943,11 @@ namespace ps2_stubs
         {
             std::lock_guard<std::mutex> lock(g_mcStateMutex);
             auto it = g_mcFiles.find(fd);
-            if (it != g_mcFiles.end() && it->second.file)
+            if (it != g_mcFiles.end() && it->second.onCard)
+            {
+                result = storeMcFileLocked(it->second);
+            }
+            else if (it != g_mcFiles.end() && it->second.file)
             {
                 result = (std::fflush(it->second.file) == 0) ? kMcResultSucceed : kMcResultDeniedPermit;
             }
@@ -675,7 +964,14 @@ namespace ps2_stubs
         int32_t result = kMcResultNoEntry;
         {
             std::lock_guard<std::mutex> lock(g_mcStateMutex);
-            if (isValidMcPortSlot(port, slot))
+            McCardSlot *slotCard = isValidMcPortSlot(port, slot) ? mcCardSlotLocked(port) : nullptr;
+            if (slotCard)
+            {
+                closeMcFilesForPortLocked(port);
+                g_mcPorts[static_cast<size_t>(port)].currentDir = "/";
+                result = !slotCard->card.open() ? kMcResultNoCard : slotCard->card.format() ? kMcResultSucceed : kMcResultDeniedPermit;
+            }
+            else if (isValidMcPortSlot(port, slot))
             {
                 closeMcFilesForPortLocked(port);
                 const std::filesystem::path root = getMcRootPath(port);
@@ -702,7 +998,6 @@ namespace ps2_stubs
         const int32_t port = static_cast<int32_t>(getRegU32(ctx, 4));
         const int32_t slot = static_cast<int32_t>(getRegU32(ctx, 5));
         const std::string rawPath = readPs2CStringBounded(rdram, getRegU32(ctx, 6), kMcMaxPathLen);
-        const int32_t mode = static_cast<int32_t>(getRegU32(ctx, 7));
         const int32_t maxEntries = static_cast<int32_t>(getRegU32(ctx, 8));
         const uint32_t tableAddr = getRegU32(ctx, 9);
 
@@ -713,7 +1008,16 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
-                if (!state.formatted)
+                if (McCardSlot *slotCard = mcCardSlotLocked(port))
+                {
+                    result = mcCardReady(*slotCard);
+                    if (result == kMcResultSucceed)
+                    {
+                        result = listMcCardLocked(*slotCard, port, normalizeGuestMcPathLocked(port, rawPath.empty() ? "." : rawPath),
+                                                  static_cast<int32_t>(getRegU32(ctx, 7)) == 0, maxEntries, tableAddr ? getMemPtr(rdram, tableAddr) : nullptr);
+                    }
+                }
+                else if (!state.formatted)
                 {
                     result = kMcResultNoFormat;
                 }
@@ -825,22 +1129,23 @@ namespace ps2_stubs
                             entries.push_back(tableEntry);
                         }
 
-                        size_t &nextEntry = g_mcNextEntry[static_cast<size_t>(port)];
-                        const size_t first = mode == 0 ? 0u : std::min(nextEntry, entries.size());
-                        const size_t remaining = entries.size() - first;
-                        // A negative limit asks for the count without changing the table or the listing cursor.
-                        const size_t entryCount = maxEntries < 0 ? remaining :
-                            std::min(remaining, static_cast<size_t>(maxEntries));
-                        if (maxEntries < 0 || entryCount == 0u || tableAddr == 0u)
+                        // mode 0 starts a listing, any other mode continues the previous one. A negative maximum only asks
+                        // how many there are: libmc leaves the table alone, and the game passes a stale pointer there.
+                        size_t &nextEntry = g_mcNextEntry[static_cast<size_t>(port) & 1u];
+                        if (static_cast<int32_t>(getRegU32(ctx, 7)) == 0)
+                            nextEntry = 0u;
+                        entries.erase(entries.begin(), entries.begin() + static_cast<std::ptrdiff_t>(std::min(nextEntry, entries.size())));
+                        const size_t entryCount =
+                            maxEntries < 0 ? entries.size() : std::min(entries.size(), static_cast<size_t>(maxEntries));
+                        if (maxEntries >= 0)
+                            nextEntry += entryCount;
+                        if (entryCount == 0u || tableAddr == 0u || maxEntries < 0)
                         {
-                            if (maxEntries >= 0 && mode == 0)
-                                nextEntry = 0u;
                             result = static_cast<int32_t>(entryCount);
                         }
                         else if (uint8_t *dst = getMemPtr(rdram, tableAddr))
                         {
-                            std::memcpy(dst, entries.data() + first, entryCount * sizeof(SceMcTblGetDir));
-                            nextEntry = first + entryCount;
+                            std::memcpy(dst, entries.data(), entryCount * sizeof(SceMcTblGetDir));
                             result = static_cast<int32_t>(entryCount);
                         }
                         else
@@ -885,10 +1190,22 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
+                if (McCardSlot *slotCard = mcCardSlotLocked(port))
+                {
+                    result = mcCardReady(*slotCard);
+                    cardType = slotCard->card.open() ? kMcTypePs2 : 0;
+                    format = slotCard->card.formatted() ? kMcFormatted : kMcUnformatted;
+                    freeBlocks = static_cast<int32_t>(slotCard->card.freeClusters());
+                    if (result == kMcResultSucceed && std::exchange(slotCard->swapped, false))
+                        result = kMcResultChangedCard;
+                }
+                else
+                {
                 cardType = kMcTypePs2;
                 freeBlocks = state.formatted ? kMcFreeClusters : 0;
                 format = state.formatted ? kMcFormatted : kMcUnformatted;
                 result = state.formatted ? kMcResultSucceed : kMcResultNoFormat;
+                }
             }
 
             setMcCommandResultLocked(kMcCmdGetInfo, result);
@@ -936,15 +1253,18 @@ namespace ps2_stubs
             g_mcLastCmd = 0;
             g_mcLastResult = 0;
             g_mcCommandPending = false;
-            g_mcNextEntry.fill(0u);
             for (McPortState &state : g_mcPorts)
             {
                 state.currentDir = "/";
                 state.formatted = true;
             }
         }
-        ensureMcRootExists(0);
-        ensureMcRootExists(1);
+        for (int32_t port = 0; port < 2; ++port)
+        {
+            std::lock_guard<std::mutex> lock(g_mcStateMutex);
+            if (!mcCardSlotLocked(port))
+                ensureMcRootExists(port);
+        }
         setReturnS32(ctx, 0);
     }
 
@@ -960,7 +1280,15 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
-                if (!state.formatted)
+                if (McCardSlot *slotCard = mcCardSlotLocked(port))
+                {
+                    result = mcCardReady(*slotCard);
+                    if (result == kMcResultSucceed)
+                    {
+                        result = mcResultOf(slotCard->card.makeDirectory(normalizeGuestMcPathLocked(port, path)));
+                    }
+                }
+                else if (!state.formatted)
                 {
                     result = kMcResultNoFormat;
                 }
@@ -1005,7 +1333,15 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
-                if (!state.formatted)
+                if (McCardSlot *slotCard = mcCardSlotLocked(port))
+                {
+                    result = mcCardReady(*slotCard);
+                    if (result == kMcResultSucceed)
+                    {
+                        result = openMcCardFileLocked(*slotCard, port, normalizeGuestMcPathLocked(port, path), flags);
+                    }
+                }
+                else if (!state.formatted)
                 {
                     result = kMcResultNoFormat;
                 }
@@ -1041,7 +1377,11 @@ namespace ps2_stubs
                         }
                         else
                         {
-                            result = allocateMcFdLocked(file, port, hostPath);
+                            McOpenFile open;
+                            open.file = file;
+                            open.port = port;
+                            open.hostPath = hostPath;
+                            result = allocateMcFdLocked(std::move(open));
                             if (result < 0)
                             {
                                 std::fclose(file);
@@ -1069,6 +1409,20 @@ namespace ps2_stubs
             if (size <= 0)
             {
                 result = 0;
+            }
+            else if (it != g_mcFiles.end() && it->second.onCard)
+            {
+                McOpenFile &f = it->second;
+                if (!f.canRead || !dst)
+                    result = kMcResultDeniedPermit;
+                else
+                {
+                    const size_t count = std::min(static_cast<size_t>(size), f.data.size() - std::min(f.position, f.data.size()));
+                    if (count)
+                        std::memcpy(dst, f.data.data() + f.position, count);
+                    f.position += count;
+                    result = static_cast<int32_t>(count);
+                }
             }
             else if (it == g_mcFiles.end() || !it->second.file)
             {
@@ -1106,7 +1460,16 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
-                if (!state.formatted)
+                if (McCardSlot *slotCard = mcCardSlotLocked(port))
+                {
+                    result = mcCardReady(*slotCard);
+                    if (result == kMcResultSucceed)
+                    {
+                        const std::string to = normalizeGuestMcPathLocked(port, newPath);
+                        result = mcResultOf(slotCard->card.rename(normalizeGuestMcPathLocked(port, oldPath), to.substr(to.find_last_of('/') + 1u)));
+                    }
+                }
+                else if (!state.formatted)
                 {
                     result = kMcResultNoFormat;
                 }
@@ -1141,7 +1504,19 @@ namespace ps2_stubs
         {
             std::lock_guard<std::mutex> lock(g_mcStateMutex);
             auto it = g_mcFiles.find(fd);
-            if (it != g_mcFiles.end() && it->second.file)
+            if (it != g_mcFiles.end() && it->second.onCard)
+            {
+                McOpenFile &f = it->second;
+                const int64_t to = offset + (origin == PS2_FIO_SEEK_CUR ? static_cast<int64_t>(f.position) : origin == PS2_FIO_SEEK_END ? static_cast<int64_t>(f.data.size()) : 0);
+                if (to < 0 || to > static_cast<int64_t>(f.data.size()))
+                    result = kMcResultDeniedPermit;
+                else
+                {
+                    f.position = static_cast<size_t>(to);
+                    result = static_cast<int32_t>(to);
+                }
+            }
+            else if (it != g_mcFiles.end() && it->second.file)
             {
                 int whence = SEEK_SET;
                 if (origin == PS2_FIO_SEEK_CUR)
@@ -1181,7 +1556,17 @@ namespace ps2_stubs
             if (isValidMcPortSlot(port, slot))
             {
                 McPortState &state = g_mcPorts[static_cast<size_t>(port)];
-                if (!state.formatted)
+                if (McCardSlot *slotCard = mcCardSlotLocked(port))
+                {
+                    result = mcCardReady(*slotCard);
+                    if (result == kMcResultSucceed)
+                    {
+                        mccard::Entry entry;
+                        if (!slotCard->card.find(normalizeGuestMcPathLocked(port, path), entry))
+                            result = kMcResultNoEntry;
+                    }
+                }
+                else if (!state.formatted)
                 {
                     result = kMcResultNoFormat;
                 }
@@ -1254,7 +1639,12 @@ namespace ps2_stubs
         int32_t result = kMcResultNoEntry;
         {
             std::lock_guard<std::mutex> lock(g_mcStateMutex);
-            if (isValidMcPortSlot(port, slot))
+            McCardSlot *slotCard = isValidMcPortSlot(port, slot) ? mcCardSlotLocked(port) : nullptr;
+            if (slotCard)
+            {
+                result = kMcResultDeniedPermit; // no game has a reason to
+            }
+            else if (isValidMcPortSlot(port, slot))
             {
                 closeMcFilesForPortLocked(port);
                 const std::filesystem::path root = getMcRootPath(port);
@@ -1290,6 +1680,29 @@ namespace ps2_stubs
             if (size <= 0)
             {
                 result = 0;
+            }
+            else if (it != g_mcFiles.end() && it->second.onCard)
+            {
+                McOpenFile &f = it->second;
+                const mccard::Card &card = g_mcCards[static_cast<size_t>(f.port)].card;
+                if (f.append)
+                    f.position = f.data.size();
+                const size_t end = f.position + static_cast<size_t>(size);
+                mccard::Entry entry;
+                const uint64_t has = card.find(f.cardPath, entry) ? (entry.length + 1023u) / 1024u : 0u;
+                if (!f.canWrite || !src)
+                    result = kMcResultDeniedPermit;
+                else if ((end + 1023u) / 1024u > has + card.freeClusters())
+                    result = kMcResultFullDevice;
+                else
+                {
+                    if (end > f.data.size())
+                        f.data.resize(end);
+                    std::memcpy(f.data.data() + f.position, src, static_cast<size_t>(size));
+                    f.position = end;
+                    f.dirty = true;
+                    result = size;
+                }
             }
             else if (it == g_mcFiles.end() || !it->second.file)
             {
