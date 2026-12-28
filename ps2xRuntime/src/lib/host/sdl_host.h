@@ -9,6 +9,8 @@
 struct SDL_Window;
 
 // The main thread owns SDL video and controller handles. The EE reads published pad samples.
+class PS2Runtime;
+
 class SdlHost
 {
 public:
@@ -26,6 +28,7 @@ public:
     [[nodiscard]] bool takeFastRequest();
     bool usePixelPresentation();
     bool pump();
+    void drawSettings(PS2Runtime &runtime);
     void present(const uint8_t *rgba, uint32_t width, uint32_t height);
     void drawableSize(uint32_t &width, uint32_t &height) const;
     bool readPad(int port, uint8_t *data, size_t size);

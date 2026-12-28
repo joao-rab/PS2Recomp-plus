@@ -1,4 +1,5 @@
 #include "ps2_debug_panel.h"
+#include "host/host_menu.h"
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "ps2_log.h"
@@ -2211,97 +2212,104 @@ void PS2DebugPanel::draw(PS2Runtime &runtime)
         toggleVisible();
     }
 
-    if (!m_visible)
+    if (IsKeyPressed(KEY_F10))
+        m_menuOpen = !m_menuOpen;
+
+    if (!m_visible && !m_menuOpen)
     {
         return;
     }
 
     rlImGuiBegin();
 
-    ImGui::SetNextWindowSize(ImVec2(780.0f, 620.0f), ImGuiCond_FirstUseEver);
-    if (ImGui::Begin("Runtime Debugger", &m_visible, ImGuiWindowFlags_MenuBar))
+    if (m_visible)
     {
-        if (ImGui::BeginMenuBar())
+        ImGui::SetNextWindowSize(ImVec2(780.0f, 620.0f), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Runtime Debugger", &m_visible, ImGuiWindowFlags_MenuBar))
         {
-            ImGui::MenuItem("Registers", nullptr, &m_showRegisters);
-            ImGui::EndMenuBar();
-        }
+            if (ImGui::BeginMenuBar())
+            {
+                ImGui::MenuItem("Registers", nullptr, &m_showRegisters);
+                ImGui::EndMenuBar();
+            }
 
-        if (ImGui::BeginTabBar("debug-tabs"))
-        {
-            if (ImGui::BeginTabItem("CPU"))
+            if (ImGui::BeginTabBar("debug-tabs"))
             {
-                drawCpuTab(runtime, m_showRegisters);
-                ImGui::EndTabItem();
+                if (ImGui::BeginTabItem("CPU"))
+                {
+                    drawCpuTab(runtime, m_showRegisters);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Threads"))
+                {
+                    drawThreadsTab(runtime);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Kernel"))
+                {
+                    drawKernelTab(runtime);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("IOP/SIF"))
+                {
+                    drawIopTab(runtime);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("RPC History"))
+                {
+                    drawRpcHistoryTab(runtime);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("PAD"))
+                {
+                    drawPadTab();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("File/CD"))
+                {
+                    drawFileCdTab(runtime);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("GS"))
+                {
+                    drawGsTab(runtime);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("DMA/IO"))
+                {
+                    drawIoTab(runtime);
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Logs"))
+                {
+                    drawLogsTab();
+                    ImGui::EndTabItem();
+                }
+                if (ImGui::BeginTabItem("Memory"))
+                {
+                    uint32_t bytes = m_memoryBytes;
+                    ImGui::InputScalar("Address", ImGuiDataType_U32, &m_memoryAddress, nullptr, nullptr, "%08X", ImGuiInputTextFlags_CharsHexadecimal);
+                    ImGui::InputScalar("Bytes", ImGuiDataType_U32, &bytes, nullptr, nullptr, "%u");
+                    m_memoryBytes = std::clamp<unsigned int>(bytes, 16u, 0x1000u);
+                    ImGui::SameLine();
+                    if (ImGui::Button("PC"))
+                        m_memoryAddress = runtime.m_debugPc.load(std::memory_order_relaxed);
+                    ImGui::SameLine();
+                    if (ImGui::Button("SP"))
+                        m_memoryAddress = runtime.m_debugSp.load(std::memory_order_relaxed);
+                    ImGui::SameLine();
+                    if (ImGui::Button("GP"))
+                        m_memoryAddress = runtime.m_debugGp.load(std::memory_order_relaxed);
+                    ImGui::Separator();
+                    drawHexDump(runtime.memory().getRDRAM(), m_memoryAddress, m_memoryBytes);
+                    ImGui::EndTabItem();
+                }
+                ImGui::EndTabBar();
             }
-            if (ImGui::BeginTabItem("Threads"))
-            {
-                drawThreadsTab(runtime);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Kernel"))
-            {
-                drawKernelTab(runtime);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("IOP/SIF"))
-            {
-                drawIopTab(runtime);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("RPC History"))
-            {
-                drawRpcHistoryTab(runtime);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("PAD"))
-            {
-                drawPadTab();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("File/CD"))
-            {
-                drawFileCdTab(runtime);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("GS"))
-            {
-                drawGsTab(runtime);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("DMA/IO"))
-            {
-                drawIoTab(runtime);
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Logs"))
-            {
-                drawLogsTab();
-                ImGui::EndTabItem();
-            }
-            if (ImGui::BeginTabItem("Memory"))
-            {
-                uint32_t bytes = m_memoryBytes;
-                ImGui::InputScalar("Address", ImGuiDataType_U32, &m_memoryAddress, nullptr, nullptr, "%08X", ImGuiInputTextFlags_CharsHexadecimal);
-                ImGui::InputScalar("Bytes", ImGuiDataType_U32, &bytes, nullptr, nullptr, "%u");
-                m_memoryBytes = std::clamp<unsigned int>(bytes, 16u, 0x1000u);
-                ImGui::SameLine();
-                if (ImGui::Button("PC"))
-                    m_memoryAddress = runtime.m_debugPc.load(std::memory_order_relaxed);
-                ImGui::SameLine();
-                if (ImGui::Button("SP"))
-                    m_memoryAddress = runtime.m_debugSp.load(std::memory_order_relaxed);
-                ImGui::SameLine();
-                if (ImGui::Button("GP"))
-                    m_memoryAddress = runtime.m_debugGp.load(std::memory_order_relaxed);
-                ImGui::Separator();
-                drawHexDump(runtime.memory().getRDRAM(), m_memoryAddress, m_memoryBytes);
-                ImGui::EndTabItem();
-            }
-            ImGui::EndTabBar();
         }
+        ImGui::End();
     }
-    ImGui::End();
+    ps2host::drawMenu(runtime, m_menuOpen, m_settingsMessage);
 
     rlImGuiEnd();
 #else

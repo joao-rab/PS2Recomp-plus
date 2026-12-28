@@ -3,6 +3,13 @@
 #if defined(PS2X_HAVE_SDL_HOST)
 #include <SDL3/SDL.h>
 
+#if defined(PS2X_HAVE_SDL_MENU)
+#include "host_menu.h"
+#include <imgui.h>
+#include <backends/imgui_impl_sdl3.h>
+#include <backends/imgui_impl_sdlrenderer3.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -15,27 +22,21 @@ namespace
 {
     constexpr int kPortCount = 2;
 
-    // The SDL button index maps to a bit in the active-low DualShock packet.
-    constexpr std::array<uint16_t, 15> kButtonMap{
-        1u << 14, 1u << 13, 1u << 15, 1u << 12, // South, East, West, North
-        1u << 0, 0u, 1u << 3, 1u << 1, 1u << 2, 1u << 10, 1u << 11,
-        1u << 4, 1u << 6, 1u << 7, 1u << 5
-    };
-
-    constexpr std::array<std::pair<SDL_Scancode, uint16_t>, 16> kKeys{{
-        {SDL_SCANCODE_RIGHT_SHIFT, 1u << 0}, {SDL_SCANCODE_LCTRL, 1u << 1},
-        {SDL_SCANCODE_RCTRL, 1u << 2}, {SDL_SCANCODE_RETURN, 1u << 3},
-        {SDL_SCANCODE_UP, 1u << 4}, {SDL_SCANCODE_RIGHT, 1u << 5},
-        {SDL_SCANCODE_DOWN, 1u << 6}, {SDL_SCANCODE_LEFT, 1u << 7},
-        {SDL_SCANCODE_1, 1u << 8}, {SDL_SCANCODE_3, 1u << 9},
-        {SDL_SCANCODE_Q, 1u << 10}, {SDL_SCANCODE_E, 1u << 11},
-        {SDL_SCANCODE_V, 1u << 12}, {SDL_SCANCODE_C, 1u << 13},
-        {SDL_SCANCODE_X, 1u << 14}, {SDL_SCANCODE_Z, 1u << 15},
-    }};
-
-    uint8_t axisByte(int16_t value)
+    uint16_t bindingsFor(const std::array<int, 16> &bindings, int code)
     {
-        return static_cast<uint8_t>((int(value) + 32768) >> 8);
+        uint16_t bits = 0;
+        for (unsigned i = 0; i < bindings.size(); ++i)
+            if (bindings[i] == code)
+                bits |= uint16_t(1u << i);
+        return bits;
+    }
+
+    uint8_t axisByte(int value, int deadzone)
+    {
+        if (value >= -deadzone && value <= deadzone)
+            return 128;
+        const int adjusted = value > 0 ? value - deadzone : value + deadzone;
+        return static_cast<uint8_t>(((adjusted * 32768 / (32768 - deadzone)) + 32768) >> 8);
     }
 
     struct PadSample
@@ -45,9 +46,112 @@ namespace
     };
 }
 
+namespace
+{
+#if defined(PS2X_HAVE_SDL_MENU)
+    struct SettingsWindow
+    {
+        SDL_Window *window = nullptr;
+        SDL_Renderer *renderer = nullptr;
+        ImGuiContext *context = nullptr;
+        bool platformReady = false;
+        bool rendererReady = false;
+        std::string message;
+
+        void open()
+        {
+            if (!SDL_CreateWindowAndRenderer("PS2Recomp Settings", 560, 530, SDL_WINDOW_RESIZABLE,
+                                             &window, &renderer))
+            {
+                std::fprintf(stderr, "[sdl] Cannot open settings: %s\n", SDL_GetError());
+                close();
+                return;
+            }
+            const auto previous = ImGui::GetCurrentContext();
+            context = ImGui::CreateContext();
+            ImGui::SetCurrentContext(context);
+            ImGui::GetIO().IniFilename = nullptr;
+            platformReady = ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
+            rendererReady = platformReady && ImGui_ImplSDLRenderer3_Init(renderer);
+            ImGui::SetCurrentContext(previous);
+            if (!rendererReady)
+                close();
+        }
+
+        void close()
+        {
+            if (context)
+            {
+                const auto previous = ImGui::GetCurrentContext();
+                ImGui::SetCurrentContext(context);
+                if (rendererReady)
+                    ImGui_ImplSDLRenderer3_Shutdown();
+                if (platformReady)
+                    ImGui_ImplSDL3_Shutdown();
+                ImGui::DestroyContext(context);
+                ImGui::SetCurrentContext(previous == context ? nullptr : previous);
+                context = nullptr;
+            }
+            if (renderer)
+                SDL_DestroyRenderer(renderer);
+            if (window)
+                SDL_DestroyWindow(window);
+            renderer = nullptr;
+            window = nullptr;
+            rendererReady = platformReady = false;
+        }
+
+        bool event(const SDL_Event &event)
+        {
+            if (!context || SDL_GetWindowFromEvent(&event) != window)
+                return false;
+            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED ||
+                (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+                 event.key.scancode == SDL_SCANCODE_F10))
+            {
+                close();
+                return true;
+            }
+            const auto previous = ImGui::GetCurrentContext();
+            ImGui::SetCurrentContext(context);
+            ImGui_ImplSDL3_ProcessEvent(&event);
+            ImGui::SetCurrentContext(previous);
+            return true;
+        }
+
+        void draw(PS2Runtime &runtime)
+        {
+            if (!context || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
+                return;
+            const auto previous = ImGui::GetCurrentContext();
+            ImGui::SetCurrentContext(context);
+            ImGui_ImplSDLRenderer3_NewFrame();
+            ImGui_ImplSDL3_NewFrame();
+            ImGui::NewFrame();
+            const ImGuiViewport *viewport = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(viewport->WorkPos);
+            ImGui::SetNextWindowSize(viewport->WorkSize);
+            bool visible = true;
+            ps2host::drawMenu(runtime, visible, message);
+            ImGui::Render();
+            SDL_SetRenderDrawColor(renderer, 15, 15, 17, 255);
+            SDL_RenderClear(renderer);
+            ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
+            SDL_RenderPresent(renderer);
+            ImGui::SetCurrentContext(previous);
+            if (!visible)
+                close();
+        }
+    };
+#endif
+}
+
 struct SdlHost::Impl
 {
     std::string title;
+#if defined(PS2X_HAVE_SDL_MENU)
+    SettingsWindow settingsWindow;
+#endif
     SDL_Window *window = nullptr;
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *texture = nullptr;
@@ -65,6 +169,9 @@ struct SdlHost::Impl
 
     ~Impl()
     {
+#if defined(PS2X_HAVE_SDL_MENU)
+        settingsWindow.close();
+#endif
         closeWindow();
         for (auto *pad : gamepads)
             if (pad)
@@ -142,18 +249,18 @@ struct SdlHost::Impl
         auto *pad = gamepads[port];
         if (!pad)
             return sample;
-        for (size_t button = 0; button < kButtonMap.size(); ++button)
+        for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT && button < 24; ++button)
             if (SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(button)))
-                sample.held |= kButtonMap[button];
+                sample.held |= bindingsFor(inputMap.buttons, button);
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8192)
-            sample.held |= 1u << 8;
+            sample.held |= bindingsFor(inputMap.buttons, 24);
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8192)
-            sample.held |= 1u << 9;
+            sample.held |= bindingsFor(inputMap.buttons, 25);
         sample.axes = {
-            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX)),
-            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY)),
-            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX)),
-            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY))
+            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX), inputMap.deadzone),
+            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY), inputMap.deadzone),
+            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX), inputMap.deadzone),
+            axisByte(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY), inputMap.deadzone)
         };
         return sample;
     }
@@ -251,6 +358,10 @@ bool SdlHost::pump()
     SDL_Event event{};
     while (SDL_PollEvent(&event))
     {
+#if defined(PS2X_HAVE_SDL_MENU)
+        if (m_impl->settingsWindow.event(event))
+            continue;
+#endif
         if (event.type == SDL_EVENT_QUIT ||
             (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
              event.window.windowID == SDL_GetWindowID(m_impl->window)))
@@ -272,16 +383,16 @@ bool SdlHost::pump()
         if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
         {
             const int port = m_impl->portFor(event.gbutton.which);
-            if (port >= 0 && event.gbutton.button < kButtonMap.size())
-                pressed[port] |= kButtonMap[event.gbutton.button];
+            if (port >= 0 && event.gbutton.button < 24)
+                pressed[port] |= bindingsFor(m_impl->inputMap.buttons, event.gbutton.button);
         }
         if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION && event.gaxis.value > 8192)
         {
             const int port = m_impl->portFor(event.gaxis.which);
             if (port >= 0 && event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER)
-                pressed[port] |= 1u << 8;
+                pressed[port] |= bindingsFor(m_impl->inputMap.buttons, 24);
             if (port >= 0 && event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
-                pressed[port] |= 1u << 9;
+                pressed[port] |= bindingsFor(m_impl->inputMap.buttons, 25);
         }
         if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || event.type == SDL_EVENT_WINDOW_EXPOSED ||
             event.type == SDL_EVENT_WINDOW_RESTORED)
@@ -306,9 +417,7 @@ bool SdlHost::pump()
             }
             else
             {
-                for (const auto &[key, bit] : kKeys)
-                    if (event.key.scancode == key)
-                        pressed[0] |= bit;
+                pressed[0] |= bindingsFor(m_impl->inputMap.keys, event.key.scancode);
             }
         }
     }
@@ -318,10 +427,15 @@ bool SdlHost::pump()
         next[port] = m_impl->gamepadSample(port);
     if (SDL_GetKeyboardFocus() == m_impl->window)
     {
-        const bool *keys = SDL_GetKeyboardState(nullptr);
-        for (const auto &[key, bit] : kKeys)
-            if (keys[key] && (key != SDL_SCANCODE_RETURN || !(SDL_GetModState() & SDL_KMOD_ALT)))
-                next[0].held |= bit;
+        int keyCount = 0;
+        const bool *keys = SDL_GetKeyboardState(&keyCount);
+        for (unsigned i = 0; i < m_impl->inputMap.keys.size(); ++i)
+        {
+            const int key = m_impl->inputMap.keys[i];
+            if (key > 0 && key < keyCount && keys[key] &&
+                (key != SDL_SCANCODE_RETURN || !(SDL_GetModState() & SDL_KMOD_ALT)))
+                next[0].held |= uint16_t(1u << i);
+        }
         const auto digitalAxis = [&](SDL_Scancode negative, SDL_Scancode positive, uint8_t axis)
         {
             if (keys[negative] == keys[positive])
@@ -341,6 +455,23 @@ bool SdlHost::pump()
     }
     m_impl->input = next;
     return true;
+}
+
+void SdlHost::drawSettings(PS2Runtime &runtime)
+{
+#if defined(PS2X_HAVE_SDL_MENU)
+    auto &window = m_impl->settingsWindow;
+    if (takeMenuRequest())
+    {
+        if (window.window)
+            window.close();
+        else
+            window.open();
+    }
+    window.draw(runtime);
+#else
+    (void)runtime;
+#endif
 }
 
 uint8_t SdlHost::takeStateShortcuts()
@@ -436,6 +567,7 @@ bool SdlHost::takeFastRequest() { return false; }
 bool SdlHost::usePixelPresentation() { return false; }
 uint8_t SdlHost::takeStateShortcuts() { return 0; }
 bool SdlHost::pump() { return false; }
+void SdlHost::drawSettings(PS2Runtime &) {}
 void SdlHost::present(const uint8_t *, uint32_t, uint32_t) {}
 void SdlHost::drawableSize(uint32_t &width, uint32_t &height) const { width = height = 0; }
 bool SdlHost::readPad(int, uint8_t *, size_t) { return false; }

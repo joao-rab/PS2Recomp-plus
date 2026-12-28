@@ -408,6 +408,11 @@ add_library(ps2_runtime STATIC
     src/lib/games_database.cpp
 )
 
+if(TARGET imgui)
+    target_sources(ps2_runtime PRIVATE src/lib/host/host_menu.cpp)
+    target_link_libraries(ps2_runtime PRIVATE imgui)
+endif()
+
 if(PS2X_ENABLE_SDL_HOST AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
    (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
     find_package(SDL3 3.2 QUIET CONFIG)
@@ -415,6 +420,12 @@ if(PS2X_ENABLE_SDL_HOST AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
         target_link_libraries(ps2_runtime PRIVATE SDL3::SDL3)
         target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_SDL_HOST=1)
         set(PS2X_HAVE_SDL_HOST ON)
+        if(TARGET imgui)
+            target_sources(ps2_runtime PRIVATE
+                "${PS2X_IMGUI_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
+                "${PS2X_IMGUI_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp")
+            target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_SDL_MENU=1)
+        endif()
     endif()
 endif()
 

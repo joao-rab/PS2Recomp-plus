@@ -438,7 +438,8 @@ public:
     [[nodiscard]] ps2host::Settings &hostSettings() noexcept { return m_hostSettings; }
     [[nodiscard]] const ps2host::Settings &hostSettings() const noexcept { return m_hostSettings; }
     void applyHostSettings();
-    void saveHostSettings();
+    [[nodiscard]] std::string saveHostSettings();
+    [[nodiscard]] const std::string &saveStateStatus() const noexcept { return m_saveStateStatus; }
     void toggleFastForward();
     [[nodiscard]] unsigned activeStateSlot() const noexcept { return m_stateSlot; }
     void selectStateSlot(unsigned slot) noexcept;
@@ -564,6 +565,7 @@ private:
     bool m_settingsApplied = false;
     bool m_fastForward = false;
     unsigned m_stateSlot = 0;
+    std::string m_saveStateStatus;
 
     PS2RomDevice m_romDevice;
     std::optional<ps2x::iop::GameIdentity> m_gameIdentity;

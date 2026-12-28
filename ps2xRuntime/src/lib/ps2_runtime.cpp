@@ -2750,7 +2750,7 @@ void PS2Runtime::applyHostSettings()
     m_settingsApplied = true;
 }
 
-void PS2Runtime::saveHostSettings()
+std::string PS2Runtime::saveHostSettings()
 {
     if (m_hostSettings.rememberPosition)
     {
@@ -2769,7 +2769,8 @@ void PS2Runtime::saveHostSettings()
     }
     std::string error;
     if (!ps2host::save(m_hostSettings, m_hostSettingsPath, error))
-        std::cerr << "[settings] " << error << '\n';
+        return error;
+    return "Saved " + m_hostSettingsPath.string();
 }
 
 void PS2Runtime::run()
@@ -2897,6 +2898,7 @@ void PS2Runtime::run()
         case Status::Unsafe: message = "no safe checkpoint was available"; break;
         case Status::DiskError: message = "file operation failed"; break;
         }
+        m_saveStateStatus = "Slot " + std::to_string(result->slot + 1) + ": " + message;
         std::cout << "[save-state] Slot " << result->slot + 1u << ' ' << message << '\n';
     };
 
@@ -2912,6 +2914,7 @@ void PS2Runtime::run()
             if (!m_sdlHost->pump())
                 break;
             handleStateShortcuts(m_sdlHost->takeStateShortcuts());
+            m_sdlHost->drawSettings(*this);
             if (m_sdlHost->takeFastRequest())
                 toggleFastForward();
             m_eeScheduler->setHostPaused(m_hostSettings.pauseUnfocused && !m_sdlHost->hasFocus());
