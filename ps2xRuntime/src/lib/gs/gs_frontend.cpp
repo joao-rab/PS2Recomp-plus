@@ -994,7 +994,7 @@ bool GS::processNativePackedGIFPacket(const uint8_t *data, uint32_t sizeBytes)
         return false;
 
     if (m_trace)
-        m_trace->write(ps2host::TraceOp::Gif, {}, {data, sizeBytes});
+        m_trace->write(ps2host::TraceOp::PackedGif, {}, {data, sizeBytes});
     ++m_nativePackedGIFPacketCount;
     return true;
 }

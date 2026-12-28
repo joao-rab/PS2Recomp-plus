@@ -4,7 +4,6 @@
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
-#include <iomanip>
 #include <map>
 #include <sstream>
 #include <string_view>
@@ -233,7 +232,15 @@ bool ps2host::load(Settings &settings, const fs::path &path, std::string &error)
         error = "Cannot read settings";
         return false;
     }
-    std::ifstream input(path);
+    std::ifstream file(path, std::ios::binary);
+    std::string contents(static_cast<size_t>(size), '\0');
+    if (!file || !file.read(contents.data(), static_cast<std::streamsize>(contents.size())) ||
+        file.peek() != std::char_traits<char>::eof())
+    {
+        error = "Cannot read settings";
+        return false;
+    }
+    std::istringstream input(std::move(contents));
     Values values;
     std::string line;
     unsigned lineNumber = 0;

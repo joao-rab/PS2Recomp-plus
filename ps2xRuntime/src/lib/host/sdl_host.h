@@ -24,6 +24,7 @@ public:
     void rememberWindow(ps2host::Settings &settings) const;
     void setWindowPosition(int x, int y);
     [[nodiscard]] bool hasFocus() const;
+    [[nodiscard]] bool fullscreen() const;
     [[nodiscard]] bool takeMenuRequest();
     [[nodiscard]] bool takeFastRequest();
     bool usePixelPresentation();

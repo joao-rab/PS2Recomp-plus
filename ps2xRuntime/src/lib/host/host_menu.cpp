@@ -23,14 +23,23 @@ namespace ps2host
         }
     }
 
-    void drawMenu(PS2Runtime &runtime, bool &open, std::string &message)
+    void drawMenu(PS2Runtime &runtime, bool &open, std::string &message, bool fillViewport)
     {
         if (!open)
             return;
         auto &settings = runtime.hostSettings();
         bool changed = false;
-        ImGui::SetNextWindowSize(ImVec2(500, 460), ImGuiCond_FirstUseEver);
-        if (ImGui::Begin("Runtime Settings", &open))
+        ImGuiWindowFlags flags = ImGuiWindowFlags_None;
+        if (fillViewport)
+        {
+            const ImGuiViewport *viewport = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(viewport->WorkPos);
+            ImGui::SetNextWindowSize(viewport->WorkSize);
+            flags = ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse;
+        }
+        else
+            ImGui::SetNextWindowSize(ImVec2(500, 460), ImGuiCond_FirstUseEver);
+        if (ImGui::Begin("Runtime Settings", &open, flags))
         {
             if (ImGui::BeginTabBar("Settings"))
             {
@@ -40,7 +49,7 @@ namespace ps2host
                     choose("GS renderer (next launch)", settings.backend, "CPU\0Vulkan\0");
                     changed |= ImGui::Checkbox("Fullscreen", &settings.fullscreen);
                     ImGui::Checkbox("Remember window position", &settings.rememberPosition);
-                    ImGui::Checkbox("Display FPS", &settings.showFps);
+                    ImGui::Checkbox("Display FPS (raylib)", &settings.showFps);
                     changed |= choose("Aspect ratio", settings.present.aspect, "Source\0" "4:3\0" "16:9\0" "Fill\0");
                     changed |= choose("Presentation sync", settings.present.sync, "Off\0FIFO\0Mailbox\0");
                     changed |= ImGui::Checkbox("Nearest presentation filter", &settings.present.sharp);
@@ -52,7 +61,7 @@ namespace ps2host
                         changed = true;
                     }
                     changed |= ImGui::Combo("Vulkan texture filter", &settings.textureFilter,
-                                            "Game default\0Nearest\0Bilinear\0");
+                                            "Game default\0Bilinear\0Bicubic\0");
                     ImGui::EndTabItem();
                 }
                 if (ImGui::BeginTabItem("Emulation"))
@@ -81,6 +90,12 @@ namespace ps2host
                     ImGui::SameLine();
                     if (ImGui::Button("Load backup"))
                         states.load(runtime.activeStateSlot(), true);
+                    if (ImGui::Button("Check slot"))
+                    {
+                        const auto info = states.slot(runtime.activeStateSlot());
+                        message = !info.occupied ? "Slot is empty." : info.compatible ?
+                                               "Slot is compatible." : "Slot is incompatible.";
+                    }
                     ImGui::TextUnformatted(runtime.saveStateStatus().c_str());
                     ImGui::EndTabItem();
                 }

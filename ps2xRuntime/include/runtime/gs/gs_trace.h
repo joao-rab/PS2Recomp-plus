@@ -8,7 +8,7 @@
 
 namespace ps2host
 {
-    enum class TraceOp : uint8_t { End, InitialVram, Gif, Upload, Register, VBlank, Reset, Pixel, Clear, ClearActive, ReadFifo };
+    enum class TraceOp : uint8_t { End, InitialVram, Gif, Upload, Register, VBlank, Reset, Pixel, Clear, ClearActive, ReadFifo, PackedGif };
     inline constexpr std::array<uint8_t, 8> TraceMagic{'P', 'S', '2', 'G', 'S', 1, '\r', '\n'};
     inline constexpr uint32_t TraceVramBytes = 4u * 1024u * 1024u;
     inline constexpr uint32_t TraceMaxRecord = 16u * 1024u * 1024u;

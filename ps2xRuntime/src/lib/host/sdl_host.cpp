@@ -128,11 +128,8 @@ namespace
             ImGui_ImplSDLRenderer3_NewFrame();
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
-            const ImGuiViewport *viewport = ImGui::GetMainViewport();
-            ImGui::SetNextWindowPos(viewport->WorkPos);
-            ImGui::SetNextWindowSize(viewport->WorkSize);
             bool visible = true;
-            ps2host::drawMenu(runtime, visible, message);
+            ps2host::drawMenu(runtime, visible, message, true);
             ImGui::Render();
             SDL_SetRenderDrawColor(renderer, 15, 15, 17, 255);
             SDL_RenderClear(renderer);
@@ -161,6 +158,8 @@ struct SdlHost::Impl
     uint8_t stateShortcuts = 0;
     bool menuRequested = false, fastRequested = false;
     ps2host::Input inputMap;
+    ps2host::Settings applied;
+    SDL_Window *configuredWindow = nullptr;
     ps2host::Presentation presentation;
     std::array<SDL_Gamepad *, kPortCount> gamepads{};
     std::mutex inputMutex;
@@ -193,6 +192,7 @@ struct SdlHost::Impl
         texture = nullptr;
         renderer = nullptr;
         window = nullptr;
+        configuredWindow = nullptr;
     }
 
     bool openWindow(int width, int height, bool native)
@@ -292,23 +292,22 @@ std::unique_ptr<SdlHost> SdlHost::create(const char *title, int width, int heigh
 void SdlHost::configure(const ps2host::Settings &settings)
 {
     auto &host = *m_impl;
-    const bool fullscreen = (SDL_GetWindowFlags(host.window) & SDL_WINDOW_FULLSCREEN) != 0;
-    if (fullscreen != settings.fullscreen)
-        SDL_SetWindowFullscreen(host.window, settings.fullscreen);
-
-    if (!settings.fullscreen && settings.width > 0 && settings.height > 0)
-    {
-        int width = 0, height = 0;
-        SDL_GetWindowSize(host.window, &width, &height);
-        if (width != settings.width || height != settings.height)
-            SDL_SetWindowSize(host.window, settings.width, settings.height);
-    }
+    if (!host.window)
+        return;
+    const bool fresh = host.configuredWindow != host.window;
     host.inputMap = settings.input;
     host.presentation = settings.present;
-    if (host.renderer)
+    if (host.renderer && (fresh || settings.present.sync != host.applied.present.sync))
         SDL_SetRenderVSync(host.renderer, settings.present.sync == ps2host::Sync::Off ? 0 : 1);
     if (host.texture)
         SDL_SetTextureScaleMode(host.texture, settings.present.sharp ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR);
+    if (fresh || settings.fullscreen != host.applied.fullscreen)
+        SDL_SetWindowFullscreen(host.window, settings.fullscreen);
+    if (!(SDL_GetWindowFlags(host.window) & SDL_WINDOW_FULLSCREEN) && settings.width > 0 && settings.height > 0 &&
+        (fresh || settings.width != host.applied.width || settings.height != host.applied.height))
+        SDL_SetWindowSize(host.window, settings.width, settings.height);
+    host.applied = settings;
+    host.configuredWindow = host.window;
     host.dirty = true;
 }
 
@@ -331,6 +330,11 @@ void SdlHost::setWindowPosition(int x, int y)
 bool SdlHost::hasFocus() const
 {
     return SDL_GetKeyboardFocus() == m_impl->window;
+}
+
+bool SdlHost::fullscreen() const
+{
+    return m_impl->window && (SDL_GetWindowFlags(m_impl->window) & SDL_WINDOW_FULLSCREEN);
 }
 
 bool SdlHost::takeMenuRequest() { return std::exchange(m_impl->menuRequested, false); }
@@ -562,6 +566,7 @@ void SdlHost::configure(const ps2host::Settings &) {}
 void SdlHost::rememberWindow(ps2host::Settings &) const {}
 void SdlHost::setWindowPosition(int, int) {}
 bool SdlHost::hasFocus() const { return false; }
+bool SdlHost::fullscreen() const { return false; }
 bool SdlHost::takeMenuRequest() { return false; }
 bool SdlHost::takeFastRequest() { return false; }
 bool SdlHost::usePixelPresentation() { return false; }

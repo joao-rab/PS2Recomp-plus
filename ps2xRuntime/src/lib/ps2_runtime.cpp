@@ -867,6 +867,8 @@ bool PS2Runtime::initialize(const char *title)
             if (result.ec != std::errc{} || result.ptr != text.data() + text.size() || m_headlessFrames == 0)
                 throw std::runtime_error("PS2X_HEADLESS_FRAMES must be a positive integer");
         }
+        if (const char *input = std::getenv("PS2X_HEADLESS_INPUT"); m_headless && input)
+            loadHeadlessInput(input);
         m_padBackend.setHeadless(m_headless);
         if (!m_memory.initialize())
         {
@@ -1319,8 +1321,56 @@ bool PS2Runtime::setGameScanoutPolicy(GSScanoutPolicy policy)
     return true;
 }
 
+void PS2Runtime::loadHeadlessInput(std::string_view text)
+{
+    m_headlessInput.clear();
+    const auto number = [](std::string_view field, uint64_t &value, int base)
+    {
+        if (base == 16 && (field.starts_with("0x") || field.starts_with("0X")))
+            field.remove_prefix(2);
+        return !field.empty() && [&]
+        {
+            const auto result = std::from_chars(field.data(), field.data() + field.size(), value, base);
+            return result.ec == std::errc{} && result.ptr == field.data() + field.size();
+        }();
+    };
+
+    while (!text.empty())
+    {
+        const size_t comma = text.find(',');
+        const auto entry = text.substr(0, comma);
+        const size_t first = entry.find(':');
+        const size_t second = first != std::string_view::npos ? entry.find(':', first + 1) : first;
+        uint64_t start = 0, mask = 0, duration = 0;
+        if (second == std::string_view::npos || m_headlessInput.size() >= 1024 ||
+            !number(entry.substr(0, first), start, 10) ||
+            !number(entry.substr(first + 1, second - first - 1), mask, 16) || mask > UINT16_MAX ||
+            !number(entry.substr(second + 1), duration, 10) || duration == 0 || duration > UINT64_MAX - start ||
+            (comma != std::string_view::npos && comma + 1 == text.size()))
+            throw std::runtime_error("Invalid PS2X_HEADLESS_INPUT. Expected start:hex-buttons:duration entries");
+        m_headlessInput.push_back({start, start + duration, static_cast<uint16_t>(mask)});
+        if (comma == std::string_view::npos)
+            break;
+        text.remove_prefix(comma + 1);
+    }
+}
+
 void PS2Runtime::filterPadInput(ps2_pad::ReadApi api, int port, int slot, ps2_pad::Payload payload)
 {
+    if (m_headless && port == 0 && slot == 0)
+    {
+        const uint64_t tick = m_hostVBlankCount.load(std::memory_order_relaxed);
+        uint16_t held = 0;
+        for (const auto &input : m_headlessInput)
+            if (tick >= input.start && tick < input.end)
+                held |= input.buttons;
+        const uint16_t activeLow = static_cast<uint16_t>(~held);
+        payload[0] = uint8_t(activeLow);
+        payload[1] = uint8_t(activeLow >> 8);
+        constexpr std::array<unsigned, 12> pressureBits{5, 7, 4, 6, 12, 13, 14, 15, 10, 11, 8, 9};
+        for (size_t i = 0; i < pressureBits.size(); ++i)
+            payload[6 + i] = (held & (1u << pressureBits[i])) ? 255u : 0u;
+    }
     if (m_padInputFilter)
         m_padInputFilter(m_memory.rdramView(), api, port, slot, payload);
 }
@@ -2762,7 +2812,7 @@ void PS2Runtime::applyHostSettings()
 #if !defined(PLATFORM_VITA) && !defined(__ANDROID__)
     else if (!m_headless && IsWindowReady())
     {
-        if (next.fullscreen != IsWindowFullscreen())
+        if ((!m_settingsApplied || next.fullscreen != old.fullscreen) && next.fullscreen != IsWindowFullscreen())
             ToggleFullscreen();
         if (!next.fullscreen && next.width > 0 && next.height > 0 &&
             (!m_settingsApplied || next.width != old.width || next.height != old.height))
@@ -2779,6 +2829,12 @@ void PS2Runtime::applyHostSettings()
 
 std::string PS2Runtime::saveHostSettings()
 {
+    if (m_sdlHost)
+        m_hostSettings.fullscreen = m_sdlHost->fullscreen();
+#if !defined(PLATFORM_VITA) && !defined(__ANDROID__)
+    else if (IsWindowReady())
+        m_hostSettings.fullscreen = IsWindowFullscreen();
+#endif
     if (m_hostSettings.rememberPosition)
     {
         if (m_sdlHost)
@@ -3109,8 +3165,11 @@ void PS2Runtime::run()
     }
     else
     {
-        UnloadTexture(frameTex);
-        CloseWindow();
+        if (!m_headless)
+        {
+            UnloadTexture(frameTex);
+            CloseWindow();
+        }
     }
 
     RUNTIME_LOG("[run] exiting loop");

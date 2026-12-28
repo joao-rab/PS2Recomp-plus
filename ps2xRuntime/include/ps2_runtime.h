@@ -568,6 +568,13 @@ private:
     bool m_headless = false;
     uint64_t m_headlessFrames = 0;
     std::atomic<uint64_t> m_hostVBlankCount{0};
+    struct HeadlessInput
+    {
+        uint64_t start, end;
+        uint16_t buttons;
+    };
+    std::vector<HeadlessInput> m_headlessInput;
+    void loadHeadlessInput(std::string_view text);
     unsigned m_stateSlot = 0;
     std::string m_saveStateStatus;
 

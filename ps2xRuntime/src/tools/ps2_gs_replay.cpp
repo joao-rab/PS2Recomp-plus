@@ -21,6 +21,9 @@ namespace
                 return false;
             gs.processGIFPacket(payload.data(), static_cast<uint32_t>(payload.size()));
             return true;
+        case TraceOp::PackedGif:
+            return payload.size() >= 16 && payload.size() % 16 == 0 &&
+                   gs.processNativePackedGIFPacket(payload.data(), static_cast<uint32_t>(payload.size()));
         case TraceOp::Upload:
             if (payload.size() <= 32)
                 return false;
