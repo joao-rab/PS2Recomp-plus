@@ -441,7 +441,7 @@ if(PS2X_ENABLE_VULKAN_GS AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
         set(GRANITE_VULKAN_DXGI_INTEROP OFF CACHE BOOL "" FORCE)
         add_subdirectory(third_party/parallel-gs parallel-gs EXCLUDE_FROM_ALL)
         target_link_libraries(ps2_runtime PRIVATE parallel-gs)
-        target_include_directories(ps2_runtime SYSTEM PRIVATE third_party/texrep)
+        target_include_directories(ps2_runtime SYSTEM PRIVATE third_party/texrep third_party/smaa)
         target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_VULKAN_GS=1)
         if(PS2X_HAVE_SDL_HOST)
             target_sources(granite-vulkan PRIVATE

@@ -8,6 +8,7 @@
 #include "gs_texture_memory.h"
 #include "gs_texture_pack.h"
 #include "gs_interface.hpp"
+#include "gs_post_processing.h"
 #include "ThreadNaming.h"
 #include "context.hpp"
 #include "device.hpp"
@@ -143,6 +144,7 @@ struct GSVulkanBackend::Impl
     hostclock::Clock::time_point lastPresent{};
 #endif
     Vulkan::Device *device = &standaloneDevice;
+    GSPostProcessor postProcessor;
     std::unique_ptr<GSTextureMemory> textureMemory;
     std::unique_ptr<GSTexturePack> texturePack;
     std::filesystem::path textureDirectory;
@@ -418,8 +420,9 @@ struct GSVulkanBackend::Impl
         if (!image.image)
             return false;
 
-        const uint32_t width = image.image->get_width();
-        const uint32_t height = image.image->get_height();
+        const auto filtered = postProcessor.apply(*device, image.image, presentation.antiAliasing);
+        const uint32_t width = filtered->get_width();
+        const uint32_t height = filtered->get_height();
         out.width = width;
         out.height = height;
         out.displayPage = out.sourcePage = static_cast<uint32_t>(((request.pmode & 1u) ?
@@ -428,7 +431,7 @@ struct GSVulkanBackend::Impl
 #if defined(PS2X_HAVE_SDL_HOST)
         if (presenter)
         {
-            out.image = image.image;
+            out.image = filtered;
             return true;
         }
 #endif
@@ -446,7 +449,7 @@ struct GSVulkanBackend::Impl
         }
 
         auto commands = device->request_command_buffer();
-        commands->copy_image_to_buffer(*readback, *image.image, 0, {}, {width, height, 1}, 0, 0,
+        commands->copy_image_to_buffer(*readback, *filtered, 0, {}, {width, height, 1}, 0, 0,
                                        {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1});
         commands->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                           VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
@@ -460,7 +463,7 @@ struct GSVulkanBackend::Impl
             return false;
         std::memcpy(out.pixels.data(), pixels, out.pixels.size());
         device->unmap_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
-        const VkFormat format = image.image->get_format();
+        const VkFormat format = filtered->get_format();
         const bool bgra = format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB;
         for (size_t i = 0; i < out.pixels.size(); i += 4u)
         {
@@ -791,7 +794,15 @@ void GSVulkanBackend::setTextureFilter(int filter)
 void GSVulkanBackend::setPresentationOptions(ps2host::Presentation options)
 {
     auto *impl = m_impl.get();
-    impl->enqueue({[impl, options] { impl->presentation = options; }});
+    impl->enqueue({[impl, options]
+    {
+        if (impl->presentation.antiAliasing != options.antiAliasing)
+        {
+            impl->blit.fresh = false;
+            impl->blit.capture = {};
+        }
+        impl->presentation = options;
+    }});
 }
 
 void GSVulkanBackend::resetRegisters()
