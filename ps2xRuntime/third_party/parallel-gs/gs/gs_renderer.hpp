@@ -272,6 +272,9 @@ public:
 	bool init(Vulkan::Device *device, const GSOptions &options);
 	~GSRenderer();
 
+	bool read_palette(uint32_t instance, void *output);
+	bool restore_palette(const void *palette, uint32_t &instance);
+
 	void reserve_primitive_buffers(uint32_t num_primitives);
 	VertexPosition *get_reserved_vertex_positions() const;
 	VertexAttribute *get_reserved_vertex_attributes() const;

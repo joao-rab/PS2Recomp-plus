@@ -1,4 +1,5 @@
 #include "gs_vulkan.h"
+#include "ps2x/iop/state_archive.h"
 
 #include <utility>
 
@@ -653,6 +654,58 @@ void GSVulkanBackend::setWindowExtent(uint32_t width, uint32_t height)
 #endif
 }
 
+void GSVulkanBackend::state(ps2x::StateArchive &archive)
+{
+    m_impl->call([&]
+    {
+        GSInterface::Checkpoint checkpoint{};
+        std::vector<uint8_t> vram(kVramBytes);
+        std::vector<uint8_t> fifo;
+        if (!archive.loading())
+        {
+            if (!m_impl->gs.capture_checkpoint(checkpoint))
+                throw std::runtime_error("Vulkan CLUT readback failed");
+            const auto *pixels = m_impl->gs.map_vram_read(0, kVramBytes);
+            if (!pixels)
+                throw std::runtime_error("Vulkan VRAM readback failed");
+            std::memcpy(vram.data(), pixels, vram.size());
+            fifo = m_impl->fifoTail;
+        }
+
+        archive.fixed(vram);
+        archive(checkpoint.registers, checkpoint.paths, checkpoint.positions, checkpoint.attributes, checkpoint.vertices,
+                checkpoint.palette, checkpoint.bitbltbuf, checkpoint.trxpos, checkpoint.trxreg, checkpoint.trxdir,
+                checkpoint.required_qwords, checkpoint.flushed_qwords, checkpoint.upload_active);
+        archive.limited(checkpoint.upload, kVramBytes);
+        archive.limited(checkpoint.fifo, kVramBytes * 32u);
+        archive.limited(fifo, 15u);
+
+        if (archive.loading())
+        {
+            m_impl->gs.flush();
+            m_impl->device->wait_idle();
+            auto *pixels = m_impl->gs.map_vram_write(0, kVramBytes);
+            if (!pixels)
+                throw std::runtime_error("Vulkan VRAM restore failed");
+            std::memcpy(pixels, vram.data(), vram.size());
+            m_impl->gs.end_vram_write(0, kVramBytes);
+            if (m_impl->textureMemory)
+                m_impl->textureMemory->invalidate();
+            if (!m_impl->gs.restore_checkpoint(checkpoint))
+                throw std::runtime_error("Vulkan GS checkpoint restore failed");
+            m_impl->fifoTail = std::move(fifo);
+            m_impl->blit = {};
+            m_impl->lastDisplay = {};
+            m_impl->capturedFrames = 0;
+            m_impl->displayPages = {};
+            m_impl->appliedPages = {};
+            m_impl->applyHacks();
+            std::lock_guard lock(m_impl->frameMutex);
+            m_impl->latest = {};
+        }
+    });
+}
+
 void GSVulkanBackend::submitGif(std::span<const uint8_t> bytes)
 {
     const size_t completeBytes = bytes.size() & ~size_t(15);
@@ -832,6 +885,7 @@ std::unique_ptr<GSVulkanBackend> GSVulkanBackend::create(std::span<const uint8_t
                                                         const GSTexturePackOptions &) { return nullptr; }
 bool GSVulkanBackend::setTexturePackModes(bool, bool) { return false; }
 void GSVulkanBackend::setWindowExtent(uint32_t, uint32_t) {}
+void GSVulkanBackend::state(ps2x::StateArchive &) { throw std::runtime_error("Vulkan support is unavailable"); }
 void GSVulkanBackend::submitGif(std::span<const uint8_t>) {}
 void GSVulkanBackend::writeRegister(uint8_t, uint64_t) {}
 void GSVulkanBackend::queueVBlank(const GSPresentationRequest &) {}

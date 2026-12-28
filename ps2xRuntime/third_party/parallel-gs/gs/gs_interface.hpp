@@ -370,6 +370,24 @@ public:
 	void flush();
 
 	void clobber_register_state();
+	struct Checkpoint
+	{
+		RegisterState registers{};
+		GIFPath paths[4]{};
+		VertexPosition positions[3]{};
+		VertexAttribute attributes[3]{};
+		uint32_t vertices = 0;
+		uint8_t palette[CLUTSize]{};
+		uint64_t bitbltbuf = 0, trxpos = 0, trxreg = 0, trxdir = 0;
+		std::vector<uint64_t> upload;
+		uint32_t required_qwords = 0, flushed_qwords = 0;
+		bool upload_active = false;
+		std::vector<uint8_t> fifo;
+	};
+
+	bool capture_checkpoint(Checkpoint &state);
+	bool restore_checkpoint(const Checkpoint &state);
+
 	void restore_register_state(const RegisterState &state);   // save states: VRAM first, then this
 
 	RegisterState &get_register_state();

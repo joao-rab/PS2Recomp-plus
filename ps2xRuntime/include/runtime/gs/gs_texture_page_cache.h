@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #pragma once
 
 #include <array>
@@ -17,6 +18,25 @@ namespace GSMem
         {
             m_pageBase = UINT32_MAX;
             m_hasCopy = false;
+        }
+
+        void state(ps2x::StateArchive &a)
+        {
+            a(m_pageBase, m_hasCopy);
+            if (m_pageBase != UINT32_MAX && (m_pageBase % kPageSize || m_pageBase >= kPageSize * kPageCount))
+                throw std::runtime_error("Invalid GS texture cache page");
+            if (m_hasCopy)
+            {
+                if (m_pageBase == UINT32_MAX)
+                    throw std::runtime_error("Invalid GS texture cache copy");
+                a(m_bytes);
+            }
+            if (a.loading())
+            {
+                m_copyOnMiss = false;
+                m_tracking = false;
+                m_track = {};
+            }
         }
 
         // byteAddress is the wrapped, swizzled VRAM address. The returned

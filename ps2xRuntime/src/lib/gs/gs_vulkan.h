@@ -10,6 +10,8 @@
 
 struct SDL_Window;
 
+namespace ps2x { class StateArchive; }
+
 class GSVulkanBackend
 {
 public:
@@ -19,6 +21,7 @@ public:
     void setWindowExtent(uint32_t width, uint32_t height);
     ~GSVulkanBackend();
 
+    void state(ps2x::StateArchive &archive);
     void submitGif(std::span<const uint8_t> bytes);
     void writeRegister(uint8_t address, uint64_t value);
     void queueVBlank(const GSPresentationRequest &request);

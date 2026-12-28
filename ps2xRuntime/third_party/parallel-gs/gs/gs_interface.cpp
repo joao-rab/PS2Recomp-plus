@@ -4540,6 +4540,82 @@ void GSInterface::flush()
 		renderer.wait_timeline(value);
 }
 
+bool GSInterface::capture_checkpoint(Checkpoint &state)
+{
+	flush();
+	state.registers = registers;
+	for (uint32_t i = 0; i < 4; ++i)
+		state.paths[i] = paths[i];
+	for (uint32_t i = 0; i < vertex_queue.count; ++i)
+	{
+		state.positions[i] = vertex_queue.pos[i];
+		state.attributes[i] = vertex_queue.attr[i];
+	}
+	state.vertices = vertex_queue.count;
+	state.bitbltbuf = transfer_state.copy.bitbltbuf.bits;
+	state.trxpos = transfer_state.copy.trxpos.bits;
+	state.trxreg = transfer_state.copy.trxreg.bits;
+	state.trxdir = transfer_state.copy.trxdir.bits;
+	state.upload = transfer_state.host_to_local_payload;
+	state.required_qwords = transfer_state.required_qwords;
+	state.flushed_qwords = transfer_state.last_flushed_qwords;
+	state.upload_active = transfer_state.host_to_local_active;
+	const auto begin = transfer_state.fifo_readback_128b_offset;
+	const auto end = transfer_state.fifo_readback_128b_size;
+	if (end > begin)
+		state.fifo.assign(transfer_state.fifo_readback.data() + 16u * begin,
+		                  transfer_state.fifo_readback.data() + 16u * end);
+	return renderer.read_palette(render_pass.clut_instance, state.palette);
+}
+
+bool GSInterface::restore_checkpoint(const Checkpoint &state)
+{
+	if (state.vertices > vertex_queue.MaxEntries || state.flushed_qwords > state.upload.size() ||
+	    (state.upload_active && !state.required_qwords) || state.fifo.size() % 16u)
+		return false;
+	for (const auto &path : state.paths)
+		if (path.reg >= 16u || path.loop > 32767u)
+			return false;
+
+	invalidate_all_cached_textures();
+	if (!renderer.restore_palette(state.palette, render_pass.clut_instance))
+		return false;
+	render_pass.latest_clut_instance = render_pass.clut_instance;
+	num_promoted_backbuffers = 0;
+	for (auto &buffer : promoted_backbuffers)
+		buffer = {};
+
+	registers = state.registers;
+	reset_vertex_queue();
+	for (uint32_t i = 0; i < 4; ++i)
+		paths[i] = state.paths[i];
+	for (uint32_t i = 0; i < state.vertices; ++i)
+	{
+		vertex_queue.pos[i] = state.positions[i];
+		vertex_queue.attr[i] = state.attributes[i];
+	}
+	vertex_queue.count = state.vertices;
+
+	transfer_state.copy = {};
+	transfer_state.copy.bitbltbuf.bits = state.bitbltbuf;
+	transfer_state.copy.trxpos.bits = state.trxpos;
+	transfer_state.copy.trxreg.bits = state.trxreg;
+	transfer_state.copy.trxdir.bits = state.trxdir;
+	transfer_state.host_to_local_payload = state.upload;
+	transfer_state.required_qwords = state.required_qwords;
+	transfer_state.last_flushed_qwords = state.flushed_qwords;
+	transfer_state.host_to_local_active = state.upload_active;
+	transfer_state.fifo_readback_128b_offset = 0;
+	transfer_state.fifo_readback_128b_size = uint32_t(state.fifo.size() / 16u);
+	transfer_state.fifo_readback.reserve(state.fifo.size());
+	if (!state.fifo.empty())
+		memcpy(transfer_state.fifo_readback.data(), state.fifo.data(), state.fifo.size());
+	clobber_register_state();
+	if (watch)
+		watch->invalidate_clut();
+	return true;
+}
+
 void GSInterface::restore_register_state(const RegisterState &state)
 {
 	flush();

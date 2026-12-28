@@ -3617,6 +3617,52 @@ void GSRenderer::flush_slab_cache()
 	total_image_slab_size = 0;
 }
 
+bool GSRenderer::read_palette(uint32_t instance, void *output)
+{
+	Vulkan::BufferCreateInfo info{};
+	info.domain = Vulkan::BufferDomain::CachedHost;
+	info.size = CLUTSize;
+	info.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	auto readback = device->create_buffer(info);
+	if (!readback)
+		return false;
+	auto cmd = device->request_command_buffer();
+	cmd->barrier(VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
+	             VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+	cmd->copy_buffer(*readback, 0, *buffers.clut, VkDeviceSize(instance) * CLUTSize, CLUTSize);
+	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+	Vulkan::Fence fence;
+	device->submit(cmd, &fence);
+	fence->wait();
+	const auto *data = device->map_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
+	if (!data)
+		return false;
+	memcpy(output, data, CLUTSize);
+	device->unmap_host_buffer(*readback, Vulkan::MEMORY_ACCESS_READ_BIT);
+	return true;
+}
+
+bool GSRenderer::restore_palette(const void *palette, uint32_t &instance)
+{
+	Vulkan::BufferCreateInfo info{};
+	info.domain = Vulkan::BufferDomain::Host;
+	info.size = CLUTSize;
+	info.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+	auto upload = device->create_buffer(info, palette);
+	if (!upload)
+		return false;
+	instance = next_clut_instance;
+	auto cmd = device->request_command_buffer();
+	cmd->copy_buffer(*buffers.clut, VkDeviceSize(instance) * CLUTSize, *upload, 0, CLUTSize);
+	cmd->barrier(VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+	             VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+	Vulkan::Fence fence;
+	device->submit(cmd, &fence);
+	fence->wait();
+	return true;
+}
+
 void GSRenderer::mark_clut_read(uint32_t clut_instance)
 {
 	// We only care about the latest upload w.r.t. usage.

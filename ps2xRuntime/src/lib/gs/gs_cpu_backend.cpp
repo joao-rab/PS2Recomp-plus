@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "ThreadNaming.h"
 #include "runtime/gs/ps2_gs_common.h"
@@ -1846,6 +1847,23 @@ void GSCpuBackend::WriteVram(uint32_t psm, uint32_t base, uint32_t bw, uint32_t 
     command.args[4] = y;
     command.args[5] = value;
     Enqueue(std::move(command));
+}
+
+void GSCpuBackend::State(ps2x::StateArchive &archive)
+{
+    Flush();
+    Sync(GSSyncReason::DebugReadback);
+    std::lock_guard lock(m_mutex);
+    if (!m_vram || m_vramSize < GSMem::MEMORY_SIZE)
+        throw std::runtime_error("CPU GS VRAM is unavailable");
+
+    archive.raw(m_vram, GSMem::MEMORY_SIZE);
+    archive(m_clut, m_clutCbp, m_transfer, m_transferState, m_localToHostBuffer, m_localToHostReadPos,
+            m_uploadCarry, m_uploadCarryBytes, m_texturePageCache);
+    if (m_localToHostReadPos > m_localToHostBuffer.size() || m_uploadCarryBytes > m_uploadCarry.size())
+        throw std::runtime_error("Invalid CPU GS transfer position");
+    if (archive.loading())
+        m_clutGeneration = nextClutGeneration();
 }
 
 void GSCpuBackend::SnapshotVram(std::vector<uint8_t> &out) const

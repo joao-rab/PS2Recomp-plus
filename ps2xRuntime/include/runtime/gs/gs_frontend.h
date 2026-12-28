@@ -111,6 +111,9 @@ public:
     void setRasterBackend(std::unique_ptr<GSRasterBackend> backend);
 
     // Select Vulkan before starting the EE. The CPU rasterizer remains available if initialization fails.
+    [[nodiscard]] uint32_t stateBackend() const;
+    void state(ps2x::StateArchive &archive);
+
     bool startVulkanRenderer(SDL_Window *window = nullptr, const GSTexturePackOptions &textures = {});
     bool setTexturePackModes(bool replace, bool dump);
     void setVulkanWindowExtent(uint32_t width, uint32_t height);

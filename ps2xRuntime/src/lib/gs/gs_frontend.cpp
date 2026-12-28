@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "gs_gif_stream.h"
@@ -184,6 +185,49 @@ void GS::init(uint8_t *vram, uint32_t vramSize, GSRegisters *privRegs)
         m_backend = std::make_unique<GSCpuBackend>();
     m_backend->Initialize(vram, vramSize);
     reset();
+}
+
+uint32_t GS::stateBackend() const
+{
+    std::lock_guard lock(m_backendLifetimeMutex);
+    if (m_vulkan)
+        return 2u;
+    return m_backend && m_backend->SupportsState() ? 1u : 0u;
+}
+
+void GS::state(ps2x::StateArchive &a)
+{
+    std::scoped_lock lock(m_stateMutex, m_backendLifetimeMutex);
+    a.section("gs.registers", [&]
+    {
+        a(m_ctx, m_prim, m_primRegister, m_prmodeRegister, m_curR, m_curG, m_curB, m_curA, m_curQ, m_curS,
+          m_curT, m_curU, m_curV, m_curFog, m_fogR, m_fogG, m_fogB, m_prmodecont, m_pabe, m_scanmsk,
+          m_dimx, m_dthe, m_colclamp, m_texa, m_texclut, m_bitbltbuf, m_trxpos, m_trxreg, m_trxdir,
+          m_vtxQueue, m_vtxCount, m_vtxIndex, m_preferredDisplaySourceFrame, m_preferredDisplayDestFbp,
+          m_hasPreferredDisplaySource);
+        if (m_vtxCount < 0 || m_vtxCount > kMaxVerts || m_vtxIndex < 0)
+            throw std::runtime_error("Invalid GS vertex queue");
+    });
+
+    a.section("gs.memory", [&]
+    {
+        if (m_vulkan)
+            m_vulkan->state(a);
+        else if (m_backend && m_backend->SupportsState())
+            m_backend->State(a);
+        else
+            throw std::runtime_error("GS backend does not support save states");
+    });
+    if (a.loading())
+    {
+        std::scoped_lock presentation(m_presentationMutex, m_snapshotMutex);
+        m_hostPresentationFrame.clear();
+        m_hasHostPresentationFrame = false;
+        m_displaySnapshot.clear();
+        m_debugHistoryCount = 0;
+        m_debugHistoryWrite = 0;
+        m_debugLastVsyncTick = UINT64_MAX;
+    }
 }
 
 void GS::reset()
