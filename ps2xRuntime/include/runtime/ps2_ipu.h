@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #pragma once
 
 #include <algorithm>
@@ -51,6 +52,16 @@ public:
     // A command is only finished once its output fits in the 8-quadword OUT FIFO; until fromIPU drains
     // the rest it stays BUSY, which is what callers wait on before using the decoded data.
     static constexpr size_t kOutputFifoBytes = 8u * 16u;
+    void state(ps2x::StateArchive &a)
+    {
+        a(m_cmd, m_cmdData, m_ctrl, m_busy, m_pending, m_commandError, m_startCodeSeen, m_fifo, m_bitPos,
+          m_dmaInput, m_dmaCursor, m_output, m_releasedBytes, m_releaseCycles, m_intraMatrix,
+          m_nonIntraMatrix, m_vqClut, m_threshold0, m_threshold1, m_dcPred, m_quantizerScale);
+        if (m_dmaCursor > m_dmaInput.size() || m_bitPos > uint64_t(m_fifo.size()) * 8u ||
+            m_releasedBytes > m_output.size())
+            throw std::runtime_error("Invalid IPU buffer position");
+    }
+
     bool busy() const noexcept { return m_busy || m_output.size() > kOutputFifoBytes; }
 
 private:

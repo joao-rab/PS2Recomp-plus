@@ -2,6 +2,7 @@
 #define PS2_GIF_ARBITER_H
 
 #include <cstdint>
+#include "ps2x/iop/state_archive.h"
 #include <functional>
 #include <vector>
 
@@ -17,6 +18,13 @@ struct GifArbiterPacket
     GifPathId pathId;
     bool path2DirectHl = false;
     bool path3Image = false;
+    void state(ps2x::StateArchive &a)
+    {
+        a(pathId, path2DirectHl, path3Image, data);
+        if (pathId < GifPathId::Path1 || pathId > GifPathId::Path3 || data.size() % 16u)
+            throw std::runtime_error("Invalid GIF packet");
+    }
+
     std::vector<uint8_t> data;
 };
 
@@ -33,6 +41,7 @@ public:
     void submit(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl = false);
 
     void drain();
+    void state(ps2x::StateArchive &a) { a(m_queue); }
     bool empty() const { return m_queue.empty(); }
 
 private:

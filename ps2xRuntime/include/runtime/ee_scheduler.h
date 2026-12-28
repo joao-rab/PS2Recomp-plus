@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2_runtime.h"
+#include "ps2x/iop/state_archive.h"
 
 #include <array>
 #include <atomic>
@@ -125,6 +126,15 @@ struct GuestThread
     std::function<void(R5900Context &)> resumeCompletion;
     std::vector<GuestInvocation> invocations;
 
+    void state(ps2x::StateArchive &a)
+    {
+        a(id, context, entry, stack, stackSize, gp, attr, option, arg, initialPriority, currentPriority,
+          status, suspendCount, wakeupCount, ownsStack, tlsBase, wait.reason, wait.payload);
+        if (initialPriority < 0 || initialPriority >= 128 || currentPriority < 0 || currentPriority >= 128 ||
+            status > EeThreadStatus::Dormant || wait.reason > EeWaitReason::Mpeg)
+            throw std::runtime_error("Invalid EE thread state");
+    }
+
     [[nodiscard]] R5900Context &activeContext()
     {
         return invocations.empty() ? context : invocations.back().context;
@@ -144,6 +154,8 @@ struct EeSemaphore
     int initCount = 0;
     uint32_t attr = 0;
     uint32_t option = 0;
+    void state(ps2x::StateArchive &a) { a(id, count, maxCount, initCount, attr, option, waiters); }
+
     std::deque<int> waiters;
 };
 
@@ -154,6 +166,8 @@ struct EeEventFlag
     uint32_t option = 0;
     uint32_t initBits = 0;
     uint32_t bits = 0;
+    void state(ps2x::StateArchive &a) { a(id, attr, option, initBits, bits, waiters); }
+
     std::deque<int> waiters;
 };
 
@@ -363,6 +377,10 @@ public:
     // second executor. Production execution calls reset() before run().
     void bindMainContextForSyscall(R5900Context &ctx, uint8_t *rdram);
 
+    [[nodiscard]] bool canSaveState() const;
+    void state(ps2x::StateArchive &a);
+    void rebaseStateDeadlines();
+
     [[nodiscard]] EeKernelSnapshot snapshot() const;
     void publishSnapshot();
 
@@ -372,6 +390,8 @@ private:
         uint64_t deadlineCycle = 0;
         std::chrono::steady_clock::time_point hostDeadline{};
         EeEvent event{};
+        void state(ps2x::StateArchive &a) { a(deadlineCycle, event.type, event.id, event.value, sequence); }
+
         uint64_t sequence = 0;
     };
 

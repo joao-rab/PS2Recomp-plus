@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
 #include "runtime/gs/gs_frontend.h"
@@ -302,6 +303,44 @@ PS2Memory::~PS2Memory()
     {
         delete[] iop_ram;
         iop_ram = nullptr;
+    }
+}
+
+void PS2Memory::state(ps2x::StateArchive &a)
+{
+    a.section("ee.ram", [&]
+    {
+        a.raw(m_rdram, m_rdramSize);
+        a.raw(m_scratchpad, PS2_SCRATCHPAD_SIZE);
+    });
+    a.section("ee.registers", [&]
+    {
+        a(m_seenGifCopy, m_ioRegisters, vif0_regs, vif1_regs, dma_regs, m_tlbEntries, m_eeTimers);
+        if (m_tlbEntries.size() != 48u)
+            throw std::runtime_error("Invalid EE TLB size");
+        a(gs_regs.pmode, gs_regs.smode1, gs_regs.smode2, gs_regs.srfsh, gs_regs.synch1, gs_regs.synch2, gs_regs.syncv,
+          gs_regs.dispfb1, gs_regs.display1, gs_regs.dispfb2, gs_regs.display2, gs_regs.extbuf, gs_regs.extdata,
+          gs_regs.extwrite, gs_regs.bgcolor, gs_regs.csr, gs_regs.vsyncTick, gs_regs.imr, gs_regs.busdir, gs_regs.siglblid);
+    });
+    a.section("vu.memory", [&]
+    {
+        a.raw(m_vu0Code, PS2_VU0_CODE_SIZE);
+        a.raw(m_vu0Data, PS2_VU0_DATA_SIZE);
+        a.raw(m_vu1Code, PS2_VU1_CODE_SIZE);
+        a.raw(m_vu1Data, PS2_VU1_DATA_SIZE);
+    });
+    a.section("transfers", [&]
+    {
+        a(m_path3Masked, m_path3MaskedFifo, m_vif1PendingPath2ImageQwc, m_vif1PendingPath2DirectHl,
+          m_pendingGifTransfers, m_pendingVif0Transfers, m_pendingVif1Transfers, m_stalledDrainChannel,
+          m_toIpuLastTag, m_ipu);
+        std::lock_guard lock(m_completedDmacMutex);
+        a(m_completedDmacCauses);
+    });
+    if (a.loading())
+    {
+        markVU0CodeModified();
+        markVU1CodeModified();
     }
 }
 

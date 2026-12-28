@@ -339,6 +339,76 @@ void EeScheduler::run()
     publishSnapshot();
 }
 
+bool EeScheduler::canSaveState() const
+{
+    for (const auto &[id, item] : m_threads)
+    {
+        if (!item.invocations.empty() || item.resumeCompletion || item.wait.completion ||
+            item.wait.reason == EeWaitReason::External || item.wait.reason == EeWaitReason::Mpeg)
+            return false;
+    }
+    if (!m_pendingInvocations.empty())
+        return false;
+    std::lock_guard lock(m_eventMutex);
+    return m_events.empty();
+}
+
+void EeScheduler::state(ps2x::StateArchive &a)
+{
+    a.section("ee.threads", [&]
+    {
+        a(m_readyQueues, m_threads, m_semaphores, m_eventFlags, m_alarms, m_intcHandlers, m_dmacHandlers,
+          m_nextThreadId, m_nextInvocationThreadId, m_nextSemaphoreId, m_nextEventFlagId, m_nextAlarmId,
+          m_nextIntcHandlerId, m_nextDmacHandlerId, m_intcHeadOrder, m_intcTailOrder, m_dmacHeadOrder,
+          m_dmacTailOrder, m_enabledIntcMask, m_enabledDmacMask, m_currentThreadId, m_rescheduleRequested,
+          m_timeSliceExpired, m_pendingEeTimerInterrupts);
+        if (m_currentThreadId && !m_threads.contains(m_currentThreadId))
+            throw std::runtime_error("Invalid running EE thread");
+        for (const auto &[id, thread] : m_threads)
+            if (id != thread.id || thread.wait.reason == EeWaitReason::External ||
+                thread.wait.reason == EeWaitReason::Mpeg)
+                throw std::runtime_error("Invalid EE thread or external wait");
+        for (const auto &queue : m_readyQueues)
+            for (const int id : queue)
+                if (!m_threads.contains(id))
+                    throw std::runtime_error("Invalid EE ready queue");
+    });
+    a.section("ee.clock", [&]
+    {
+        std::lock_guard lock(m_eventMutex);
+        a(m_eeCycle, m_iopPendingEeCycles, m_sliceEndCycle, m_eventSequence, m_invocationSequence,
+          m_vsyncTick, m_vsyncFlagAddress, m_vsyncTickAddress, m_gsVSyncCallback, m_gsVSyncCallbackGp,
+          m_gsVSyncCallbackSp, m_invocationStackTops, m_deadlines);
+        for (const auto &event : m_deadlines)
+            if (event.event.type == EeEventType::Stop || event.event.type > EeEventType::Alarm)
+                throw std::runtime_error("Invalid EE deadline");
+    });
+    if (a.loading())
+    {
+        rebaseStateDeadlines();
+        m_insideInterrupt = false;
+        m_checkpointPending.store(true, std::memory_order_release);
+        copyMainContextToRuntime();
+        publishSnapshot();
+    }
+}
+
+void EeScheduler::rebaseStateDeadlines()
+{
+    std::lock_guard lock(m_eventMutex);
+    const auto now = std::chrono::steady_clock::now();
+    for (ScheduledEvent &event : m_deadlines)
+    {
+        const uint64_t distance = event.deadlineCycle > m_eeCycle ? event.deadlineCycle - m_eeCycle : 0u;
+        // Limit host-time conversion while retaining the original guest deadline.
+        const auto delay = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            eeCyclesToHostDuration(std::min(distance, kEeClockHz * 86400u)));
+        const bool vblank = event.event.type == EeEventType::VBlankStart || event.event.type == EeEventType::VBlankEnd;
+        event.hostDeadline = now + (vblank ? hostclock::atGuestSpeed(delay) : delay);
+    }
+    updateNextDeadline();
+}
+
 void EeScheduler::requestStop()
 {
     m_stopRequested.store(true, std::memory_order_release);

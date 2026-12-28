@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #ifndef PS2_VU1_H
 #define PS2_VU1_H
 
@@ -59,6 +60,25 @@ public:
                 uint8_t *vuData, uint32_t dataSize,
                 GS &gs, PS2Memory *memory = nullptr,
                 uint32_t top = 0, uint32_t itop = 0, uint32_t maxCycles = 65536);
+
+    void state(ps2x::StateArchive &a)
+    {
+        a(m_state, m_flagPipeline, m_fdiv, m_efu, m_storePipeline, m_vfWritePipeline, m_viWritePipeline,
+          m_accWritePipeline, m_xgkick, m_vfReady, m_viReady, m_accReady, m_vfLatestWrite, m_viLatestWrite,
+          m_accLatestWrite, m_cycle, m_nextWriteSequence, m_efuResourceReady, m_workingClip,
+          m_currentUpperInstruction, m_viBranchBackupValue, m_viBranchBackupReg, m_viBranchBackupValid,
+          m_stopRequested, m_pendingHaltD, m_pendingHaltT);
+        if (m_xgkick.totalBytes > m_xgkick.packet.size() || m_xgkick.copiedBytes > m_xgkick.packet.size() ||
+            m_xgkick.currentTagEnd > m_xgkick.packet.size() || m_viBranchBackupReg >= 16u)
+            throw std::runtime_error("Invalid VU pipeline state");
+        if (a.loading())
+        {
+            m_decodedCodeCacheValid = false;
+            m_cachedVuCode = nullptr;
+            m_cachedMemory = nullptr;
+            m_interpreterPipelineDirty = true;
+        }
+    }
 
     VU1State &state() { return m_state; }
     const VU1State &state() const { return m_state; }

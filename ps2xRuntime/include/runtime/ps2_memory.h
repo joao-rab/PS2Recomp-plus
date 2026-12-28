@@ -285,6 +285,7 @@ public:
     bool initialize(size_t ramSize = PS2_RAM_SIZE);
 
     // Memory access methods
+    void state(ps2x::StateArchive &a);
     uint8_t *getRDRAM() { return m_rdram; }
     [[nodiscard]] std::span<const uint8_t> rdramView() const noexcept { return {m_rdram, m_rdramSize}; }
     uint8_t *getScratchpad() { return m_scratchpad; }
@@ -431,6 +432,8 @@ public:
         bool fromScratchpad = false;
         uint32_t srcAddr = 0;
         uint32_t qwc = 0;
+        void state(ps2x::StateArchive &a) { a(fromScratchpad, srcAddr, qwc, chainData); }
+
         std::vector<uint8_t> chainData;
     };
     std::vector<PendingTransfer> m_pendingGifTransfers;
