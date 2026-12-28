@@ -272,6 +272,8 @@ inline void ps2TraceGuestRangeWrite(uint8_t *rdram,
     // TODO we dont need this anymore so on next release it will be deleted
 }
 
+class SaveStateManager;
+
 class PS2Runtime
 {
 public:
@@ -431,6 +433,8 @@ public:
     void requestStop();
     bool isStopRequested() const;
 
+    [[nodiscard]] SaveStateManager &saveStates() noexcept { return *m_saveStates; }
+
     EeScheduler &eeScheduler();
     const EeScheduler &eeScheduler() const;
     void postEeEvent(EeEvent event);
@@ -528,6 +532,12 @@ private:
     void resetIop();
 
     friend class PS2IopTransport;
+    friend class SaveStateManager;
+
+    [[nodiscard]] bool canSaveMachineState() const;
+    void machineState(ps2x::StateArchive &a);
+    void discardHostAudioAfterRestore();
+
     friend class EeScheduler;
 
 private:
@@ -549,6 +559,7 @@ private:
     VU1Interpreter m_vu1{VU1Interpreter::Unit::VU1};
     R5900Context m_cpuContext;
     std::unique_ptr<EeScheduler> m_eeScheduler;
+    std::unique_ptr<SaveStateManager> m_saveStates;
     mutable std::mutex m_eeKernelStateMutex;
     std::unordered_map<int, std::vector<EeExitHandlerRegistration>> m_eeExitHandlers;
     std::unordered_map<uint32_t, uint32_t> m_eeSyscallOverrides;

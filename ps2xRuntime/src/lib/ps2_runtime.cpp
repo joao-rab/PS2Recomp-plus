@@ -1,3 +1,5 @@
+#include "runtime/savestate.h"
+#include "ps2x/iop/state_archive.h"
 #include "ps2_runtime.h"
 #include "ps2_log.h"
 #include "ps2_stubs.h"
@@ -601,6 +603,7 @@ PS2Runtime::PS2Runtime()
     m_iopSubsystem = std::make_unique<ps2x::iop::IopSubsystem>(*m_iopHost);
 
     m_eeScheduler = std::make_unique<EeScheduler>(*this);
+    m_saveStates = std::make_unique<SaveStateManager>(*this);
 
     // Assign rather than memset: R5900Context's constructor zeroes itself and
     // then applies the COP0 reset values, which a memset here would discard.
@@ -2476,6 +2479,80 @@ const EeScheduler &PS2Runtime::eeScheduler() const
     return *m_eeScheduler;
 }
 
+namespace ps2_stubs
+{
+    bool memoryCardStateIdle();
+    bool mpegStateIdle();
+    void stateMemoryCard(ps2x::StateArchive &a);
+    void stateCd(ps2x::StateArchive &a);
+    void statePad(ps2x::StateArchive &a);
+    void stateSif(ps2x::StateArchive &a);
+    void stateAudio(ps2x::StateArchive &a);
+    void stateMpeg(ps2x::StateArchive &a);
+}
+
+namespace ps2_syscalls
+{
+    void stateRpc(ps2x::StateArchive &a);
+}
+
+bool PS2Runtime::canSaveMachineState() const
+{
+    return m_eeScheduler->canSaveState() && m_vfs.stateIdle() &&
+           ps2_stubs::memoryCardStateIdle() && ps2_stubs::mpegStateIdle();
+}
+
+void PS2Runtime::machineState(ps2x::StateArchive &a)
+{
+    m_eeScheduler->state(a);
+    m_memory.state(a);
+    a.section("vu", [&] { a(m_vu0, m_vu1); });
+    m_gs.state(a);
+    a.section("gif", [&] { a(m_gifArbiter); });
+    m_iopSubsystem->state(a);
+
+    a.section("kernel", [&]
+    {
+        {
+            std::lock_guard lock(m_eeKernelStateMutex);
+            a(m_eeExitHandlers, m_eeSyscallOverrides, m_eeSyscallMirrorAddresses);
+        }
+        {
+            std::lock_guard lock(m_guestHeapMutex);
+            a(m_guestHeapBlocks, m_guestHeapBase, m_guestHeapEnd, m_guestHeapLimit,
+              m_guestHeapSuggestedBase, m_guestHeapConfigured);
+            if (m_guestHeapBase > m_guestHeapEnd || m_guestHeapEnd > m_guestHeapLimit || m_guestHeapLimit > PS2_RAM_SIZE)
+                throw std::runtime_error("Invalid guest heap bounds");
+        }
+        {
+            std::lock_guard lock(m_asyncCallbackStackMutex);
+            a(m_asyncCallbackStackFloor, m_asyncCallbackStackTop);
+            if (m_asyncCallbackStackFloor > m_asyncCallbackStackTop || m_asyncCallbackStackTop > PS2_RAM_SIZE)
+                throw std::runtime_error("Invalid guest callback stack");
+        }
+    });
+
+    a.section("services", [&]
+    {
+        m_iopHost->state(a);
+        m_vfs.state(a);
+        ps2_stubs::stateMemoryCard(a);
+        ps2_stubs::stateCd(a);
+        ps2_stubs::statePad(a);
+        ps2_stubs::stateSif(a);
+        ps2_stubs::stateAudio(a);
+        ps2_stubs::stateMpeg(a);
+        ps2_syscalls::stateRpc(a);
+    });
+}
+
+void PS2Runtime::discardHostAudioAfterRestore()
+{
+    m_iopHost->discardHostAudio();
+    m_audioBackend.stopAll();
+    m_eeScheduler->rebaseStateDeadlines();
+}
+
 void PS2Runtime::postEeEvent(EeEvent event)
 {
     m_eeScheduler->postEvent(event);
@@ -2687,6 +2764,7 @@ void PS2Runtime::run()
         }
     }
 
+    m_saveStates->begin();
     std::thread gameThread([&]()
                            {
         ThreadNaming::SetCurrentThreadName("GameThread");
@@ -2825,6 +2903,7 @@ void PS2Runtime::run()
         m_debugUiShutdownCallback(*this, m_debugUiUserData);
         m_debugUiInitialized = false;
     }
+    m_saveStates->finish();
     m_gs.stopVulkanRenderer();
     if (m_sdlHost)
     {

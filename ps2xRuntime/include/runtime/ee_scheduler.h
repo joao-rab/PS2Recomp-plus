@@ -296,6 +296,7 @@ public:
     void reset(uint8_t *rdram, const R5900Context &mainContext);
     void run();
     void requestStop();
+    void wakeForState();
     void postEvent(EeEvent event);
     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
     // Advances EE time and runs the IOP up to it immediately.
@@ -461,6 +462,7 @@ private:
     std::atomic<bool> m_guestExecuting{false};
     std::atomic<bool> m_stopRequested{false};
     std::atomic<bool> m_checkpointPending{false};
+    std::atomic<bool> m_stateWake{false};
     uint32_t m_debugPublishCountdown = 0u;
 
     mutable std::mutex m_eventMutex;

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(PS2Runtime VERSION 0.1.0 LANGUAGES CXX)
+project(PS2Runtime VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -398,6 +398,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_rom_device.cpp
     src/lib/ps2_vfs.cpp
     src/lib/ps2_runtime.cpp
+    src/lib/ps2_savestate.cpp
     src/lib/ps2_vif1_interpreter.cpp
     src/lib/vu/ps2_vu1_core.cpp
     src/lib/vu/ps2_vu1_upper.cpp
@@ -491,6 +492,30 @@ target_sources(ps2_runtime PRIVATE
 file(GLOB RUNNER_SRC_FILES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/runner/*.cpp"
 )
+
+add_library(ps2_state_zstd STATIC third_party/zstd/zstd.c)
+target_include_directories(ps2_state_zstd SYSTEM PUBLIC third_party/zstd)
+target_link_libraries(ps2_runtime PRIVATE ps2_state_zstd)
+
+# Reject states when the recompiled runner or the machine layout changes.
+file(GLOB_RECURSE PS2X_STATE_SOURCES CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/include/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/include/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/src/*.h"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/src/*.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/gs/*.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/parallel-gs/gs/*.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${PS2X_STATE_SOURCES})
+set(PS2X_STATE_FINGERPRINT
+    "${CMAKE_SYSTEM_NAME}|${CMAKE_SYSTEM_PROCESSOR}|${CMAKE_CXX_COMPILER_ID}|${CMAKE_CXX_COMPILER_VERSION}|${CMAKE_CXX_FLAGS}|${PS2X_ENABLE_FFMPEG}|${PS2X_ENABLE_VU_JIT}|${PS2X_ENABLE_VULKAN_GS}|${PS2X_STRICT_RETURN_DIAGNOSTICS}")
+foreach(PS2X_STATE_SOURCE IN LISTS PS2X_STATE_SOURCES)
+    file(SHA256 "${PS2X_STATE_SOURCE}" PS2X_STATE_SOURCE_HASH)
+    string(APPEND PS2X_STATE_FINGERPRINT "${PS2X_STATE_SOURCE_HASH}")
+endforeach()
+string(SHA256 PS2X_STATE_BUILD_ID "${PS2X_STATE_FINGERPRINT}")
+target_compile_definitions(ps2_runtime PRIVATE PS2X_STATE_BUILD_ID="${PS2X_STATE_BUILD_ID}")
 
 set(RUNNER_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/src/runner/main.cpp")
 set(ROOT_MAIN_CPP "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")

@@ -1,3 +1,4 @@
+#include "runtime/savestate.h"
 #include "../host_clock.h"
 #include "runtime/ee_scheduler.h"
 
@@ -162,6 +163,9 @@ void EeScheduler::run()
 
     while (!m_stopRequested.load(std::memory_order_acquire))
     {
+        m_stateWake.exchange(false, std::memory_order_acq_rel);
+        if (m_runtime.saveStates().machineJobPending())
+            m_runtime.saveStates().service();
         processPendingEvents();
         if (m_stopRequested.load(std::memory_order_acquire))
         {
@@ -416,6 +420,15 @@ void EeScheduler::requestStop()
     m_eventCv.notify_all();
 }
 
+void EeScheduler::wakeForState()
+{
+    {
+        std::lock_guard lock(m_eventMutex);
+        m_stateWake.store(true, std::memory_order_release);
+    }
+    m_eventCv.notify_one();
+}
+
 void EeScheduler::postEvent(EeEvent event)
 {
     if (event.type == EeEventType::Stop)
@@ -441,7 +454,7 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
     }
 
     if (m_checkpointPending.load(std::memory_order_acquire) ||
-        m_stopRequested.load(std::memory_order_acquire))
+        m_stateWake.load(std::memory_order_acquire) || m_stopRequested.load(std::memory_order_acquire))
     {
         return true;
     }
@@ -2109,7 +2122,8 @@ void EeScheduler::writeGuestU32(uint32_t address, uint32_t value)
 void EeScheduler::waitForEvent()
 {
     std::unique_lock lock(m_eventMutex);
-    if (!m_events.empty() || m_stopRequested.load(std::memory_order_acquire))
+    if (!m_events.empty() || m_stateWake.load(std::memory_order_acquire) ||
+        m_stopRequested.load(std::memory_order_acquire))
     {
         return;
     }
@@ -2118,7 +2132,8 @@ void EeScheduler::waitForEvent()
     if (m_deadlines.empty() && !hasTimerDeadline)
     {
         m_eventCv.wait(lock, [this]()
-                       { return !m_events.empty() || m_stopRequested.load(std::memory_order_acquire); });
+                       { return !m_events.empty() || m_stateWake.load(std::memory_order_acquire) ||
+                                m_stopRequested.load(std::memory_order_acquire); });
         return;
     }
 
@@ -2149,7 +2164,7 @@ void EeScheduler::waitForEvent()
     }
 
     const bool signaled = hostclock::waitUntil(m_eventCv, lock, hostDeadline, [this]()
-                                               { return !m_events.empty() ||
+                                               { return !m_events.empty() || m_stateWake.load(std::memory_order_acquire) ||
                                                         m_stopRequested.load(std::memory_order_acquire); });
     if (!signaled)
     {
