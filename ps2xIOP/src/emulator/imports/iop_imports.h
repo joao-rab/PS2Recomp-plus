@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -35,6 +37,13 @@ namespace ps2x::iop::detail
         void eraseRange(uint32_t base, uint32_t size);
         void forgetDecodedStubs() noexcept;
 
+        void state(StateArchive &a)
+        {
+            a(m_libraries);
+            if (a.loading())
+                forgetDecodedStubs();
+        }
+
     private:
         struct ExportLibrary
         {
@@ -42,6 +51,7 @@ namespace ps2x::iop::detail
             uint16_t version = 0;
             std::string name;
             std::vector<uint32_t> functions;
+            void state(StateArchive &a) { a(tableAddress, version, name, functions); }
         };
 
         struct DecodedStub

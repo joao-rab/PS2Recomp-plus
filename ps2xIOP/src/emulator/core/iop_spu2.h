@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -61,6 +63,18 @@ namespace ps2x::iop::detail
         [[nodiscard]] uint32_t takeEvents() noexcept;
 
         [[nodiscard]] std::span<uint16_t> ram() noexcept { return m_ram; }
+
+        void state(StateArchive &a)
+        {
+            a.fixed(m_ram);
+            a(m_cores, m_globals, m_irqInfo, m_admaFrame, m_events);
+            if (m_admaFrame >= kAdmaBlockFrames)
+                throw std::runtime_error("Invalid SPU2 DMA frame");
+            for (const auto &core : m_cores)
+                for (const auto &voice : core.voices)
+                    if (voice.sampleIndex > voice.samples.size() || (voice.phase != Phase::Off && voice.pitchCounter >= 0x1000u))
+                        throw std::runtime_error("Invalid SPU2 voice position");
+        }
 
     private:
         enum class Phase : uint8_t

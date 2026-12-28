@@ -738,6 +738,15 @@ namespace ps2x::iop::detail
             return true;
         }
 
+    public:
+        void state(StateArchive &a)
+        {
+            a(callback, completionCallback, initialized, mediaMode, currentLsn, lastError, streamFlag,
+              lastReadTimeout, interruptEventFlagId);
+        }
+
+    private:
+
         IopHost &host;
         IopMemory &memory;
         IopKernel &kernel;
@@ -764,6 +773,8 @@ namespace ps2x::iop::detail
     }
 
     IopCdvd::~IopCdvd() = default;
+
+    void IopCdvd::state(StateArchive &a) { m_impl->state(a); }
 
     void IopCdvd::reset() noexcept
     {

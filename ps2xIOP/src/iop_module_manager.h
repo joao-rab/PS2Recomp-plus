@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include "ps2x/iop/iop_types.h"
 
 #include <cstdint>
@@ -28,12 +30,18 @@ namespace ps2x::iop::detail
         [[nodiscard]] bool isLoaded(std::span<const std::string_view> aliases) const;
         [[nodiscard]] bool recognizes(std::string_view path) const;
 
+        void state(StateArchive &a)
+        {
+            a(m_records, m_hleIdsByKey, m_loadedKeyReferences, m_nextHleId);
+        }
+
     private:
         struct Record
         {
             std::string key;
             uint32_t references = 0u;
             bool physical = false;
+            void state(StateArchive &a) { a(key, references, physical); }
         };
 
         void addLoadedKey(std::string_view key);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include <cstdint>
 #include <map>
 
@@ -17,6 +19,11 @@ namespace ps2x::iop::detail
         void reset();
         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu, IopGuestExecutor &executor);
         [[nodiscard]] bool dispatchInterrupt(int irq, IopGuestExecutor &executor) const;
+
+        void state(StateArchive &a)
+        {
+            a(m_handlers, m_enabled);
+        }
 
     private:
         struct Handler

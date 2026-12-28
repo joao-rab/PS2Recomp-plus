@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include "iop_cpu.h"
 
 #include <cstddef>
@@ -87,6 +89,14 @@ namespace ps2x::iop::detail
         // ready so the regular import reports the error).
         [[nodiscard]] bool eventFlagReady(int id, uint32_t bits, uint32_t mode) const;
         [[nodiscard]] bool semaphoreReady(int id) const;
+
+        void state(StateArchive &a)
+        {
+            a(m_threads, m_maybeDeadThreads, m_semaphores, m_eventFlags,
+              m_nextThreadId, m_nextSemaphoreId, m_nextEventFlagId);
+            if (a.loading())
+                m_currentThread = nullptr;
+        }
 
     private:
         struct Semaphore

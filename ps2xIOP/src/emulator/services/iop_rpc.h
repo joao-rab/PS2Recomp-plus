@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include "ps2x/iop/iop_types.h"
 
 #include <cstddef>
@@ -57,6 +59,11 @@ namespace ps2x::iop::detail
         // Priority of the thread that registered the server, or -1 if it was registered outside a thread.
         [[nodiscard]] int serverPriority(uint32_t sid) const noexcept;
         [[nodiscard]] size_t serverCount() const noexcept { return m_servers.size(); }
+
+        void state(StateArchive &a)
+        {
+            a(m_servers, m_nextDmaId, m_sifInitialized, m_cmdHandlers, m_cmdPacket);
+        }
 
     private:
         struct RpcServer

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include "iop_sio2.h"
 #include "iop_spu2.h"
 
@@ -144,6 +146,15 @@ namespace ps2x::iop::detail
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
 
         [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
+
+        void state(StateArchive &a)
+        {
+            a.fixed(m_ram);
+            a.fixed(m_owned);
+            a.fixed(m_scratch);
+            a(m_hardware, m_allocations, m_interruptStatus, m_interruptMask, m_interruptControl,
+              m_dmaStarts, m_sio2, m_spu2);
+        }
 
     private:
         [[nodiscard]] uint8_t read8Slow(uint32_t address) const;

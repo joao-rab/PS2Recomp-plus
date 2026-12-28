@@ -114,6 +114,14 @@ namespace ps2x::iop
         m_impl->rebuildRoutes();
     }
 
+    void IopSubsystem::state(StateArchive &a)
+    {
+        a.section("iop.modules", [&] { a(m_impl->moduleManager); });
+        m_impl->emulator.state(a);
+        if (a.loading())
+            m_impl->rebuildRoutes();
+    }
+
     ModuleLoadResult IopSubsystem::loadModule(std::string_view path, const void *arguments, uint32_t argumentSize)
     {
         const ParsedPs2Path parsed = parsePs2Path(path);

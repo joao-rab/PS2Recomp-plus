@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +36,9 @@ namespace ps2x::iop::detail
         // Flash programming can only clear bits; erase is what sets them again.
         void write(const uint8_t *source, size_t size);
         void eraseBlock();
+
+        // The card image persists independently of the machine state.
+        void state(StateArchive &a) { a(m_transferAddress, terminator); }
 
         uint8_t terminator = 0x55;
 
@@ -91,6 +96,15 @@ namespace ps2x::iop::detail
         void dmaOut(uint8_t *data, size_t size);
 
         [[nodiscard]] bool takeInterrupt() noexcept;
+
+        void state(StateArchive &a)
+        {
+            a(m_send3, m_send1, m_send2, m_ctrl, m_recv1, m_recv2, m_recv3, m_unknown278, m_unknown27c,
+              m_istat, m_interruptPending, m_fifoIn, m_fifoOut, m_queuePosition, m_commandLength,
+              m_dmaBlockSize, m_port, m_queueRead, m_queueComplete, m_cards, m_pad);
+            if (m_port >= m_cards.size() || m_queuePosition > m_send3.size())
+                throw std::runtime_error("Invalid SIO2 queue position");
+        }
 
     private:
         void softReset();

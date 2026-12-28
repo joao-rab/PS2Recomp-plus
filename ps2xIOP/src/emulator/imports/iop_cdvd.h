@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -31,6 +33,7 @@ namespace ps2x::iop::detail
         IopCdvd(const IopCdvd &) = delete;
         IopCdvd &operator=(const IopCdvd &) = delete;
 
+        void state(StateArchive &a);
         void reset() noexcept;
 
         [[nodiscard]] bool dispatchImport(uint16_t ordinal, IopCpuState &cpu);

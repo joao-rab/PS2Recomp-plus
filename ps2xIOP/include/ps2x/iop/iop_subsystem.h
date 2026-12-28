@@ -1,5 +1,7 @@
 #pragma once
 
+namespace ps2x { class StateArchive; }
+
 #include "ps2x/iop/iop_host.h"
 #include "ps2x/iop/iop_types.h"
 
@@ -21,6 +23,7 @@ namespace ps2x::iop
         IopSubsystem(IopSubsystem &&) noexcept;
         IopSubsystem &operator=(IopSubsystem &&) noexcept;
 
+        void state(StateArchive &a);
         void reset();
 
         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments = nullptr, uint32_t argumentSize = 0);

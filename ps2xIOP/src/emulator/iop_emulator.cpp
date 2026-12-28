@@ -82,6 +82,7 @@ namespace ps2x::iop::detail
             uint32_t gp = 0;
             bool resident = false;
             bool reserved = false;
+            void state(StateArchive &a) { a(id, path, name, base, size, entry, gp, resident, reserved); }
         };
 
         struct GuestCallback
@@ -869,6 +870,21 @@ namespace ps2x::iop::detail
             return true;
         }
 
+        void state(StateArchive &a)
+        {
+            if (activeCpu || callDepth || servicingDmaInterrupts || servicingGuestCallbacks)
+                throw std::runtime_error("IOP is inside a host call");
+            a.section("iop.memory", [&] { a(memory); });
+            a.section("iop.kernel", [&] { a(kernel); });
+            a.section("iop.services", [&] { a(cdvd, vblank, rpc, intrman, timrman, ioman, imports, modules); });
+            a.section("iop.clock", [&]
+            {
+                a(pendingDmaInterrupts, earliestDmaInterrupt, pendingGuestCallbacks, nextModuleId,
+                  totalCycles, spu2Cycle, spu2Output, totalInstructions, eeCycleCarry, eeDueCycle,
+                  secrMcCommandHandler, secrMcDevIdHandler, checkKelfPathCallback);
+            });
+        }
+
         IopHost &host;
         IopMemory memory;
         IopSysmem sysmem;
@@ -907,6 +923,8 @@ namespace ps2x::iop::detail
         GuestCallback secrMcDevIdHandler;
         GuestCallback checkKelfPathCallback;
     };
+
+    void IopEmulator::state(StateArchive &a) { m_impl->state(a); }
 
     IopEmulator::IopEmulator(IopHost &host)
         : m_impl(std::make_unique<Impl>(host))

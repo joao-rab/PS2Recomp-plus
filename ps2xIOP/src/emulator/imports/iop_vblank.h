@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 
 #include <array>
 #include <cstdint>
@@ -22,6 +24,13 @@ namespace ps2x::iop::detail
         // Runs the handlers registered for every vblank start/end reached by currentCycle.
         void serviceDue(uint64_t currentCycle, IopGuestExecutor &executor);
         [[nodiscard]] uint64_t nextEventCycle(uint64_t fallback) const noexcept;
+
+        void state(StateArchive &a)
+        {
+            a(m_handlers, m_nextCycle);
+            if (a.loading())
+                m_servicing = false;
+        }
 
     private:
         struct Handler

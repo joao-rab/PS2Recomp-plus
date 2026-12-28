@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/iop/state_archive.h"
+
 #include "ps2x/iop/iop_host.h"
 #include "ps2x/iop/iop_types.h"
 
@@ -20,6 +22,7 @@ namespace ps2x::iop::detail
         IopEmulator(const IopEmulator &) = delete;
         IopEmulator &operator=(const IopEmulator &) = delete;
 
+        void state(StateArchive &a);
         void reset();
         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments, uint32_t argumentSize);
         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize);
