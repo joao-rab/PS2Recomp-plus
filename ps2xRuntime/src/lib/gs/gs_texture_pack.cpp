@@ -39,6 +39,7 @@ namespace
     constexpr size_t kMaxPixels = 8192u * 8192u;
     constexpr size_t kMaxFileBytes = 128u * 1024u * 1024u;
     constexpr size_t kTextureKeys = 8192;
+    constexpr size_t kContentKeys = 65536;
     constexpr size_t kDumpNames = 65536;
     constexpr size_t kDumpJobs = 64;
     constexpr size_t kProvidedImages = 6;
@@ -430,6 +431,35 @@ struct GSTexturePack::Impl
             hashes.clear();
         auto &entry = hashes[key];
         entry = {};
+
+        // Menus upload the same textures again every frame, which moves the page versions. The same layout over
+        // pages that hold the same bytes is the same texture: no need to read it again.
+        const uint32_t tex0 = static_cast<uint32_t>(key.layout);
+        const auto rect = compute_page_rect(tex0 & 0x3FFFu, key.x, key.y, key.width, key.height,
+                                            (tex0 >> 14u) & 63u, address.psm());
+        contentKey.assign({key.layout, key.alpha, uint64_t(key.x) << 32u | key.y,
+                           uint64_t(key.width) << 32u | key.height, uint64_t(hasXRegion)});
+        HashEntry::Versions covered;
+        bool unknown = false;
+        GSTextureMemory::visitPages(rect, [&](uint32_t page)
+        {
+            unknown |= !memory.pageKnown(page);
+            contentKey.push_back(memory.pageHash(page));
+            covered.emplace_back(page, memory.pageVersion(page));
+        });
+        // Nothing is known of a page the GPU drew, so there is nothing to name.
+        if (unknown)
+        {
+            entry.pages = std::move(covered);
+            return std::nullopt;
+        }
+        const uint64_t content = XXH3_64bits(contentKey.data(), contentKey.size() * sizeof(uint64_t));
+        if (const auto known = byContent.find(content); known != byContent.end())
+        {
+            entry.pages = std::move(covered);
+            entry.value = known->second;
+            return entry.value;
+        }
         std::array<bool, GSTextureMemory::Pages> seen{};
         const auto observe = [&](uint32_t offset)
         {
@@ -485,6 +515,9 @@ struct GSTexturePack::Impl
                 }
         }
         entry.value = XXH3_64bits_digest(&state);
+        if (byContent.size() >= kContentKeys)
+            byContent.clear();
+        byContent.emplace(content, *entry.value);
         return entry.value;
     }
 
@@ -603,6 +636,7 @@ struct GSTexturePack::Impl
             entry.failed = true;
             return entry.image;
         }
+        memory.setImageOpacity(image.get(), mipmaps.front().pixels.data(), mip.width, mip.height);
         imageBytes -= entry.bytes;
         entry.image = std::move(image);
         entry.bytes = bytes;
@@ -646,6 +680,7 @@ struct GSTexturePack::Impl
         auto image = device.create_image(info, initial.data());
         if (!image)
             return {};
+        memory.setImageOpacity(image.get(), mipmaps.front().pixels.data(), out.width, out.height);
         if (made.size() >= kProvidedImages)
             made.pop_front();
         made.push_back({source.hash, source.paletteHash, revision, image});
@@ -665,6 +700,8 @@ struct GSTexturePack::Impl
     bool indexed = false, replaceEnabled = false, dumpEnabled = false;
     std::unordered_map<std::string, std::unique_ptr<Entry>> files;
     std::unordered_map<HashKey, HashEntry, HashKeyHasher> hashes;
+    std::unordered_map<uint64_t, uint64_t> byContent;
+    std::vector<uint64_t> contentKey;
     std::unordered_set<std::string> dumped;
     size_t imageBytes = 0;
     uint64_t imageUse = 0;
@@ -726,6 +763,15 @@ Vulkan::ImageHandle GSTexturePack::replace(const ParallelGS::TextureDescriptor &
         paletteHash = XXH3_64bits(palette.data(), paletteSize * sizeof(uint32_t));
     }
 
+    // With no file to look up and nothing to dump, only a texture the game makes itself needs its hash.
+    if (m_impl->files.empty() && !m_impl->dumpEnabled)
+    {
+        if (!m_impl->provider || !m_impl->replaceEnabled || !paletteHash || x.size || y.size ||
+            !m_impl->provider->claims({0, *paletteHash, width, height,
+                                       std::span<const uint32_t>(palette).first(paletteSize), m_impl->root}))
+            return {};
+    }
+
     const auto format = textureFormat(psm);
     const Impl::HashKey key{tex0 & 0x3FFFFFFFFull, !paletteSize && !format.wholeBlock ? texa : 0u,
                             x.start, y.start, width, height};
@@ -738,18 +784,20 @@ Vulkan::ImageHandle GSTexturePack::replace(const ParallelGS::TextureDescriptor &
     if (key.alpha)
         formatBits |= ((texa & 255u) << 15u) | (((texa >> 15u) & 1u) << 23u) | (((texa >> 32u) & 255u) << 24u);
     const auto name = textureName(*hash, paletteHash, x.size, y.size, formatBits);
-    // A file with this name wins; otherwise the game's profile may make the texture. Those are not dumped.
+    // A file with this name wins; otherwise the game's profile may make the texture, and dumps it its own way.
     if (m_impl->provider && paletteHash && !x.size && !y.size && !m_impl->files.contains(name))
     {
         const GSTextureSource source{*hash, *paletteHash, width, height,
-                                     std::span<const uint32_t>(palette).first(paletteSize), m_impl->root};
+                                     std::span<const uint32_t>(palette).first(paletteSize), m_impl->root,
+                                     m_impl->dumpEnabled};
         if (m_impl->provider->claims(source))
         {
-            if (!m_impl->replaceEnabled)
+            if (!m_impl->replaceEnabled && !m_impl->dumpEnabled)
                 return {};
             try
             {
-                return m_impl->provided(source, address, desc.rect.levels, device);
+                auto image = m_impl->provided(source, address, desc.rect.levels, device);
+                return m_impl->replaceEnabled ? image : Vulkan::ImageHandle{};
             }
             catch (const std::exception &error)
             {
@@ -789,11 +837,25 @@ bool loadGamePng(const std::filesystem::path &path, GSGameImage &out)
     return true;
 }
 
+bool saveGamePng(const std::filesystem::path &path, const GSGameImage &image)
+{
+    if (!image.width || !image.height || image.rgba.size() != size_t(image.width) * image.height * 4u)
+        return false;
+    Texture texture{image.width, image.height, std::vector<uint32_t>(size_t(image.width) * image.height)};
+    std::memcpy(texture.pixels.data(), image.rgba.data(), image.rgba.size());
+    std::error_code error;
+    std::filesystem::create_directories(path.parent_path(), error);
+    std::filesystem::remove(path, error);
+    writePng(path, texture);
+    return std::filesystem::exists(path, error);
+}
+
 uint64_t gameTextureHash(std::span<const uint8_t> bytes) { return XXH3_64bits(bytes.data(), bytes.size()); }
 #else
 #include "runtime/ps2_game_extensions.h"
 
 // Without the Vulkan renderer no provider is ever called.
 bool loadGamePng(const std::filesystem::path &, GSGameImage &) { return false; }
+bool saveGamePng(const std::filesystem::path &, const GSGameImage &) { return false; }
 uint64_t gameTextureHash(std::span<const uint8_t>) { return 0; }
 #endif

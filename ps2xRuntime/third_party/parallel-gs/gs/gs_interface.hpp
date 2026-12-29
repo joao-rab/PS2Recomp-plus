@@ -348,7 +348,23 @@ public:
 	void set_texture_watch(TextureWatch *w) { watch = w; }
 	// Asked before each primitive is added; true leaves it out.
 	using DrawFilter = bool (*)(void *user, const RegisterState &registers);
-	void set_draw_filter(DrawFilter filter, void *user) { draw_filter = filter; draw_filter_user = user; }
+	void set_draw_filter(DrawFilter filter, void *user)
+	{
+		draw_filter = filter;
+		draw_filter_user = user;
+		for (auto &target : single_sample_targets)
+			target = 0;
+	}
+
+	// Draws into this target from here on are not supersampled. Only the most recent few are remembered.
+	void mark_single_sample_target(uint32_t fbp, uint32_t fbw)
+	{
+		const uint32_t key = (fbp << 8 | fbw) + 1u;
+		for (auto target : single_sample_targets)
+			if (target == key)
+				return;
+		single_sample_targets[next_single_sample_target++ % NumSingleSampleTargets] = key;
+	}
 
 	// GIF payload format.
 	void gif_transfer(uint32_t path, const void *data, size_t size);
@@ -427,7 +443,10 @@ private:
 	void forget_in_render_pass_memoization();
 	void recycle_image_handle(Vulkan::ImageHandle image);
 	bool triangle_is_opaque(const VertexPosition *pos, const VertexAttribute *attr) const;
-	bool target_is_single_rate(uint32_t fbp) const;
+	bool target_is_single_rate(uint32_t fbp, uint32_t fbw) const;
+	static constexpr uint32_t NumSingleSampleTargets = 8;
+	uint32_t single_sample_targets[NumSingleSampleTargets] = {};
+	uint32_t next_single_sample_target = 0;
 	void flush_render_pass(FlushReason reason);
 	uint64_t query_timeline();
 

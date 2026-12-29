@@ -239,8 +239,11 @@ bool GSInterface::triangle_is_opaque(const VertexPosition *pos, const VertexAttr
 	return true;
 }
 
-bool GSInterface::target_is_single_rate(uint32_t fbp) const
+bool GSInterface::target_is_single_rate(uint32_t fbp, uint32_t fbw) const
 {
+    for (auto target : single_sample_targets)
+        if (target == (fbp << 8 | fbw) + 1u)
+            return true;
     return hacks.single_sample_display_pages[0] == fbp + 1u ||
            hacks.single_sample_display_pages[1] == fbp + 1u;
 }
@@ -387,7 +390,7 @@ void GSInterface::flush_render_pass(FlushReason reason)
 			}
 
 			if ((sampling_rate_x_log2 || sampling_rate_y_log2) &&
-			    target_is_single_rate(uint32_t(inst.frame.desc.FBP)))
+			    target_is_single_rate(uint32_t(inst.frame.desc.FBP), uint32_t(inst.frame.desc.FBW)))
 			{
 				pass.sampling_rate_x_log2 = 0;
 				pass.sampling_rate_y_log2 = 0;
@@ -1743,7 +1746,7 @@ uint32_t GSInterface::drawing_kick_update_texture(FBFeedbackMode feedback_mode, 
 	if (desc.rect.levels == 1 && super_sampled_textures &&
 	    get_bits_per_pixel(desc.tex0.desc.PSM) >= 8 &&
 	    PRIMType(prim.desc.PRIM) == PRIMType::Sprite &&
-	    !target_is_single_rate(uint32_t(ctx.frame.desc.FBP)) &&
+	    !target_is_single_rate(uint32_t(ctx.frame.desc.FBP), uint32_t(ctx.frame.desc.FBW)) &&
 	    tracker.texture_may_super_sample(state_tracker.tex.page_rects[0]))
 	{
 		desc.samples = 1u << (sampling_rate_x_log2 + sampling_rate_y_log2);

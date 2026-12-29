@@ -397,7 +397,11 @@ struct GSVulkanBackend::Impl
         info.th = uint32_t(c.tex0.desc.TH);
         info.alpha = uint32_t(c.alpha.bits) & 0xffu;
         info.test = uint32_t(c.test.bits) & 0xfffffu;
-        return static_cast<Impl *>(user)->drawFilter(info);
+        auto *impl = static_cast<Impl *>(user);
+        const bool skip = impl->drawFilter(info);
+        if (info.singleSample)
+            impl->gs.mark_single_sample_target(info.fbp, info.fbw);
+        return skip;
     }
 
     void applyHacks()

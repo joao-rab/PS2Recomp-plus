@@ -48,7 +48,33 @@ public:
     void invalidate_clut() override
     {
         m_paletteKnown.fill(false);
-        ++m_paletteVersion;
+        hashPalette();
+    }
+
+    bool pageKnown(uint32_t page) const { return m_pageKnown[page]; }
+
+    // Which parts of a replacement image are opaque, measured from its RGBA pixels, so draws that use it can be
+    // proven opaque as well.
+    void setImageOpacity(const Vulkan::Image *image, const uint32_t *pixels, uint32_t width, uint32_t height)
+    {
+        if (!m_proveOpacity || !image || !pixels || !width || !height)
+            return;
+        auto result = std::make_shared<ParallelGS::TextureOpacity>();
+        result->cols = std::clamp(width / 4u, 1u, 64u);
+        result->rows = std::clamp(height / 4u, 1u, 64u);
+        result->lo.assign(size_t(result->cols) * result->rows, 0xFFu);
+        result->hi.assign(size_t(result->cols) * result->rows, 0u);
+        for (uint32_t y = 0; y < height; ++y)
+            for (uint32_t x = 0; x < width; ++x)
+            {
+                const auto alpha = static_cast<uint8_t>(pixels[size_t(y) * width + x] >> 24u);
+                const size_t cell = size_t(uint64_t(y) * result->rows / height) * result->cols +
+                                    size_t(uint64_t(x) * result->cols / width);
+                result->lo[cell] = std::min(result->lo[cell], alpha);
+                result->hi[cell] = std::max(result->hi[cell], alpha);
+            }
+        result->sum();
+        m_imageOpacity[image] = std::move(result);
     }
 
     const std::vector<uint8_t> &knownBytes() const { return m_known; }
@@ -69,6 +95,7 @@ public:
         }
         m_paletteKnown = paletteKnown;
         std::memcpy(m_palette.data(), palette, sizeof(m_palette));
+        hashPalette();
     }
 
     static uint32_t paletteSize(uint32_t psm)
@@ -207,6 +234,19 @@ public:
 
     uint64_t pageVersion(uint32_t page) const { return m_pageVersion[page]; }
 
+    // What a page holds (and which of it is known), worked out once per upload.
+    uint64_t pageHash(uint32_t page)
+    {
+        auto &cached = m_pageHash[page];
+        if (!cached.valid || cached.version != m_pageVersion[page])
+        {
+            const uint64_t known = XXH3_64bits(m_known.data() + size_t(page) * PageBytes, PageBytes);
+            cached = {true, m_pageVersion[page],
+                      XXH3_64bits_withSeed(m_vram.data() + size_t(page) * PageBytes, PageBytes, known)};
+        }
+        return cached.hash;
+    }
+
     std::optional<uint32_t> paletteColor(uint64_t tex0, uint64_t texa, uint32_t index) const
     {
         using namespace ParallelGS;
@@ -335,7 +375,6 @@ public:
             return;
         }
 
-        ++m_paletteVersion;
         const bool wide = psm == PSMCT32;
         const bool linear = tex0 & (1ull << 55u);
         const uint32_t limit = wide ? 256u : 512u;
@@ -368,13 +407,19 @@ public:
                     m_palette[at + 256u] = static_cast<uint16_t>(*color >> 16u);
             }
         }
+        hashPalette();
     }
 
     std::shared_ptr<const ParallelGS::TextureOpacity> opacity(uint64_t tex0, const Vulkan::Image *replacement) override
     {
         using namespace ParallelGS;
-        if (!m_proveOpacity || replacement)
+        if (!m_proveOpacity)
             return nullptr;
+        if (replacement)
+        {
+            const auto found = m_imageOpacity.find(replacement);
+            return found == m_imageOpacity.end() ? nullptr : found->second;
+        }
 
         const uint32_t psm = (tex0 >> 20u) & 63u;
         const uint32_t entries = paletteSize(psm);
@@ -395,6 +440,18 @@ public:
         // Games upload the same textures again and again, and every upload moves the page version. Reading the
         // texels costs far more than hashing their pages, so a result is kept by what the texture holds.
         const auto rect = compute_page_rect(tex0 & 0x3FFFu, 0, 0, 1u << tw, 1u << th, (tex0 >> 14u) & 63u, psm);
+        // A texture over pages nothing is known about, such as one the GPU drew, cannot be proven.
+        bool unknown = false;
+        visitPages(rect, [&](uint32_t page)
+        {
+            if (!m_pageKnown[page])
+            {
+                unknown = true;
+                entry.pages.emplace_back(page, pageVersion(page));
+            }
+        });
+        if (unknown)
+            return nullptr;
         m_key.clear();
         m_key.push_back(tex0 & 0x3FFFFFFFFull);
         visitPages(rect, [&](uint32_t page)
@@ -430,6 +487,13 @@ private:
     using PageSet = std::array<bool, Pages>;
     using Versions = std::vector<std::pair<uint32_t, uint64_t>>;
 
+    // The palette is told apart by what it holds: games load the same one again before nearly every draw.
+    void hashPalette()
+    {
+        const uint64_t known = XXH3_64bits(m_paletteKnown.data(), sizeof(m_paletteKnown));
+        m_paletteVersion = XXH3_64bits_withSeed(m_palette.data(), sizeof(m_palette), known);
+    }
+
     struct CacheEntry
     {
         bool valid = false;
@@ -443,18 +507,6 @@ private:
         uint32_t byte, size, shift;
         uint8_t mask;
     };
-
-    uint64_t pageHash(uint32_t page)
-    {
-        auto &cached = m_pageHash[page];
-        if (!cached.valid || cached.version != m_pageVersion[page])
-        {
-            const uint64_t known = XXH3_64bits(m_known.data() + size_t(page) * PageBytes, PageBytes);
-            cached = {true, m_pageVersion[page],
-                      XXH3_64bits_withSeed(m_vram.data() + size_t(page) * PageBytes, PageBytes, known)};
-        }
-        return cached.hash;
-    }
 
     static Location location(const Address &address, uint32_t x, uint32_t y)
     {
@@ -629,4 +681,5 @@ private:
     std::array<PageHash, Pages> m_pageHash{};
     std::unordered_map<uint64_t, std::shared_ptr<const ParallelGS::TextureOpacity>> m_byContent;
     std::vector<uint64_t> m_key;
+    std::unordered_map<const Vulkan::Image *, std::shared_ptr<const ParallelGS::TextureOpacity>> m_imageOpacity;
 };
