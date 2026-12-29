@@ -1023,7 +1023,6 @@ namespace ps2_stubs
                 }
                 else
                 {
-                    ensureMcRootExists(port);
                     const std::string guestQuery =
                         normalizeGuestMcPathLocked(port, rawPath.empty() ? "." : rawPath);
                     const bool hasWildcard =
@@ -1258,12 +1257,6 @@ namespace ps2_stubs
                 state.currentDir = "/";
                 state.formatted = true;
             }
-        }
-        for (int32_t port = 0; port < 2; ++port)
-        {
-            std::lock_guard<std::mutex> lock(g_mcStateMutex);
-            if (!mcCardSlotLocked(port))
-                ensureMcRootExists(port);
         }
         setReturnS32(ctx, 0);
     }
