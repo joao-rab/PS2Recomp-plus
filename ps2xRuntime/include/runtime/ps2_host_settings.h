@@ -67,8 +67,10 @@ namespace ps2host
         // Menu, fast forward (Tab, Select+R3), fullscreen, resolution, frame rate, mute, textures, dump, save, next, load.
         std::array<Shortcut, Actions> shortcuts{{{58, 1 << 5}, {43, (1 << 4) | (1 << 8)}, {68, 0}, {63, 0}, {64, 0}, {16, 0},
                                                  {62, 0}, {67, 0}, {59, 0}, {60, 0}, {61, 0}}};
-        WindowHost host = WindowHost::Raylib;
-        Backend backend = Backend::Cpu;
+        // Not in the menu or the file: the game always opens in the SDL window and is drawn with Vulkan. The
+        // other two remain for tests, through PS2X_HOST and PS2X_GS.
+        WindowHost host = WindowHost::Sdl;
+        Backend backend = Backend::Vulkan;
         int width = 0, height = 0;
         int x = 0, y = 0;
         bool rememberPosition = false, fullscreen = false;

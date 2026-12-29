@@ -1,6 +1,7 @@
 #include "sdl_host.h"
 
 #include "host_menu.h"
+#include "host_overlay.h"
 
 #if defined(PS2X_HAVE_SDL_HOST)
 #include <SDL3/SDL.h>
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -53,97 +55,49 @@ namespace
 namespace
 {
 #if defined(PS2X_HAVE_SDL_MENU)
-    struct SettingsWindow
+    // Dear ImGui's side of the game window. Over Vulkan the renderer's backend is the presenter's.
+    struct GameUi
     {
         SDL_Window *window = nullptr;
-        SDL_Renderer *renderer = nullptr;
-        ImGuiContext *context = nullptr;
-        bool platformReady = false;
-        bool rendererReady = false;
+        bool renderer = false;                  // the SDL renderer draws it
+        bool shown = false;                     // the last frame built had something in it
+        ImDrawData *data = nullptr;             // for the SDL renderer
+        std::chrono::steady_clock::time_point built{};
 
-        void open()
+        bool start(SDL_Window *target, SDL_Renderer *sdl)
         {
-            if (!SDL_CreateWindowAndRenderer("Menu", 816, 656, SDL_WINDOW_RESIZABLE,
-                                             &window, &renderer))
+            if (window == target)
+                return target != nullptr;
+            stop();
+            ps2host::useGameUi();
+            if (sdl)
             {
-                std::fprintf(stderr, "[sdl] Cannot open settings: %s\n", SDL_GetError());
-                close();
-                return;
-            }
-            const auto previous = ImGui::GetCurrentContext();
-            context = ImGui::CreateContext();
-            ImGui::SetCurrentContext(context);
-            ImGui::GetIO().IniFilename = nullptr;
-            ps2host::loadMenuFonts();
-            platformReady = ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
-            rendererReady = platformReady && ImGui_ImplSDLRenderer3_Init(renderer);
-            ImGui::SetCurrentContext(previous);
-            if (!rendererReady)
-                close();
-        }
-
-        void close()
-        {
-            if (context)
-            {
-                const auto previous = ImGui::GetCurrentContext();
-                ImGui::SetCurrentContext(context);
-                if (rendererReady)
-                    ImGui_ImplSDLRenderer3_Shutdown();
-                if (platformReady)
+                if (!ImGui_ImplSDL3_InitForSDLRenderer(target, sdl))
+                    return false;
+                if (!ImGui_ImplSDLRenderer3_Init(sdl))
+                {
                     ImGui_ImplSDL3_Shutdown();
-                ImGui::DestroyContext(context);
-                ImGui::SetCurrentContext(previous == context ? nullptr : previous);
-                context = nullptr;
+                    return false;
+                }
             }
-            if (renderer)
-                SDL_DestroyRenderer(renderer);
-            if (window)
-                SDL_DestroyWindow(window);
-            renderer = nullptr;
-            window = nullptr;
-            rendererReady = platformReady = false;
-        }
-
-        bool event(const SDL_Event &event)
-        {
-            if (!context || SDL_GetWindowFromEvent(&event) != window)
+            else if (!ImGui_ImplSDL3_InitForVulkan(target))
                 return false;
-            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-            {
-                ps2host::openMenu(false);
-                return true;
-            }
-            if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && !ps2host::menuCapturing())
-            {
-                if (event.key.scancode == SDL_SCANCODE_ESCAPE)
-                    ps2host::menuBack();
-                else if (event.key.scancode == SDL_SCANCODE_F1 || event.key.scancode == SDL_SCANCODE_HOME)
-                    ps2host::openMenu(false);
-            }
-            const auto previous = ImGui::GetCurrentContext();
-            ImGui::SetCurrentContext(context);
-            ImGui_ImplSDL3_ProcessEvent(&event);
-            ImGui::SetCurrentContext(previous);
+            window = target;
+            renderer = sdl != nullptr;
             return true;
         }
 
-        void draw(PS2Runtime &runtime)
+        void stop()
         {
-            if (!context || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED))
+            if (!window)
                 return;
-            const auto previous = ImGui::GetCurrentContext();
-            ImGui::SetCurrentContext(context);
-            ImGui_ImplSDLRenderer3_NewFrame();
-            ImGui_ImplSDL3_NewFrame();
-            ImGui::NewFrame();
-            ps2host::drawMenu(runtime);
-            ImGui::Render();
-            SDL_SetRenderDrawColor(renderer, 15, 15, 17, 255);
-            SDL_RenderClear(renderer);
-            ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
-            SDL_RenderPresent(renderer);
-            ImGui::SetCurrentContext(previous);
+            ps2host::useGameUi();
+            if (renderer)
+                ImGui_ImplSDLRenderer3_Shutdown();
+            ImGui_ImplSDL3_Shutdown();
+            window = nullptr;
+            shown = false;
+            data = nullptr;
         }
     };
 #endif
@@ -153,7 +107,7 @@ struct SdlHost::Impl
 {
     std::string title;
 #if defined(PS2X_HAVE_SDL_MENU)
-    SettingsWindow settingsWindow;
+    GameUi ui;
 #endif
     SDL_Window *window = nullptr;
     SDL_Renderer *renderer = nullptr;
@@ -176,7 +130,6 @@ struct SdlHost::Impl
     ~Impl()
     {
 #if defined(PS2X_HAVE_SDL_MENU)
-        settingsWindow.close();
 #endif
         closeWindow();
         for (auto *pad : gamepads)
@@ -190,6 +143,9 @@ struct SdlHost::Impl
 
     void closeWindow()
     {
+#if defined(PS2X_HAVE_SDL_MENU)
+        ui.stop();
+#endif
         if (texture)
             SDL_DestroyTexture(texture);
         if (renderer)
@@ -350,6 +306,13 @@ SDL_Window *SdlHost::vulkanWindow() const
     return m_impl->vulkan ? m_impl->window : nullptr;
 }
 
+void SdlHost::setTitle(const char *title)
+{
+    m_impl->title = title;
+    if (m_impl->window)
+        SDL_SetWindowTitle(m_impl->window, title);
+}
+
 bool SdlHost::usePixelPresentation()
 {
     if (m_impl->renderer)
@@ -368,8 +331,11 @@ bool SdlHost::pump()
     while (SDL_PollEvent(&event))
     {
 #if defined(PS2X_HAVE_SDL_MENU)
-        if (m_impl->settingsWindow.event(event))
-            continue;
+        if (m_impl->ui.window)
+        {
+            ps2host::useGameUi();
+            ImGui_ImplSDL3_ProcessEvent(&event);
+        }
 #endif
         if (event.type == SDL_EVENT_QUIT ||
             (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED &&
@@ -486,24 +452,49 @@ bool SdlHost::pump()
     return true;
 }
 
-void SdlHost::drawSettings(PS2Runtime &runtime)
+bool SdlHost::drawUi(PS2Runtime &runtime, ImDrawData *&out)
 {
 #if defined(PS2X_HAVE_SDL_MENU)
-    auto &window = m_impl->settingsWindow;
-    if (ps2host::menu().open != (window.window != nullptr))
+    auto &host = *m_impl;
+    auto &ui = host.ui;
+    out = nullptr;
+    if (!host.window || (SDL_GetWindowFlags(host.window) & SDL_WINDOW_MINIMIZED))
+        return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - ui.built < std::chrono::milliseconds(16))
+        return false;
+    ui.built = now;
+    ps2host::useGameUi();
+    const bool wanted = ps2host::gameUiWanted();
+    if (!wanted && !ui.shown)
+        return false;
+    if (!ui.start(host.window, host.renderer))
+        return false;
+    ImGuiIO &io = ImGui::GetIO();
+    if (!io.BackendRendererUserData) // nothing to draw with
     {
-        if (window.window)
-            window.close();
-        else
-        {
-            window.open();
-            if (!window.window)
-                ps2host::openMenu(false);
-        }
+        ps2host::openMenu(false);
+        return false;
     }
-    window.draw(runtime);
+    host.dirty = true;
+    ui.shown = wanted;
+    ui.data = nullptr;
+    if (!wanted)
+        return true; // takes the last picture of it off
+    if (ui.renderer)
+        ImGui_ImplSDLRenderer3_NewFrame();
+    ImGui_ImplSDL3_NewFrame();
+    ImGui::NewFrame();
+    ps2host::buildGameUi(runtime, SDL_GetWindowDisplayScale(host.window));
+    ImGui::Render();
+    out = ImGui::GetDrawData();
+    if (ui.renderer)
+        ui.data = out;
+    return true;
 #else
     (void)runtime;
+    out = nullptr;
+    return false;
 #endif
 }
 
@@ -581,6 +572,14 @@ void SdlHost::present(const uint8_t *rgba, uint32_t width, uint32_t height)
         const SDL_FRect dest{fit.x, fit.y, fit.width, fit.height};
         SDL_RenderTexture(host.renderer, host.texture, nullptr, &dest);
     }
+#if defined(PS2X_HAVE_SDL_MENU)
+    if (host.ui.renderer && host.ui.data)
+    {
+        ps2host::useGameUi();
+        ImGui_ImplSDLRenderer3_RenderDrawData(host.ui.data, host.renderer);
+    }
+#endif
+    ps2host::countPresentedFrame();
     SDL_RenderPresent(host.renderer);
     host.dirty = false;
 }

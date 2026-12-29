@@ -1,9 +1,11 @@
 #include "host_menu.h"
+#include "host_overlay.h"
 
 #include "host_keys.h"
 #include "menu_font.inc"
 #include "ps2_runtime.h"
 #include "runtime/savestate.h"
+#include "runtime/ps2_cheats.h"
 #include "../Kernel/Stubs/MemoryCard.h"
 
 #include <imgui.h>
@@ -43,7 +45,8 @@ namespace ps2host
                         kButton = IM_COL32(23, 33, 48, 255), kRaised = IM_COL32(30, 43, 61, 255), kWell = IM_COL32(13, 19, 29, 255),
                         kInk = IM_COL32(6, 22, 30, 255), kHover = IM_COL32(38, 56, 78, 255), kOff = IM_COL32(44, 58, 80, 255), kNone = 0;
 
-        float S = 1.0f; // everything below is in points at 1.0
+        float S = 1.0f;
+        float g_monitorScale = 1.0f; // everything below is in points at 1.0
         ImFont *g_body = nullptr, *g_medium = nullptr, *g_bold = nullptr, *g_heading = nullptr, *g_small = nullptr;
         const char *g_help = nullptr;
         std::string g_toast;
@@ -402,7 +405,7 @@ namespace ps2host
                 apply();
             if (segments<bool>("Filter", "How the picture looks scaled up to the window: smooth, or with plain square pixels.", s.present.sharp, {{false, "Smooth"}, {true, "Pixels"}}))
                 apply();
-            if (toggle("Show frame rate", "Shows the frames drawn each second over the game. In the raylib window.", s.showFps))
+            if (toggle("Show frame rate", "Shows the frames drawn each second over the game.", s.showFps))
                 apply();
 
             section("Window");
@@ -434,12 +437,6 @@ namespace ps2host
         {
             Settings &s = g_runtime->hostSettings();
             section("Rendering");
-            if (segments<Backend>("Renderer", "What draws the game. Vulkan uses the graphics card; CPU is the reference renderer. Applies the next time the game starts.",
-                                  s.backend, {{Backend::Cpu, "CPU"}, {Backend::Vulkan, "Vulkan"}}))
-                apply();
-            if (segments<WindowHost>("Window host", "What opens the game's window. Applies the next time the game starts.",
-                                     s.host, {{WindowHost::Raylib, "raylib"}, {WindowHost::Sdl, "SDL"}}))
-                apply();
             if (segments<int>("Internal resolution", "How many times the PS2's resolution the game is drawn at. Higher is sharper and costs the graphics card more. With Vulkan.",
                               s.scale, {{1, "1×"}, {2, "2×"}, {4, "4×"}}))
                 apply();
@@ -484,7 +481,7 @@ namespace ps2host
                     status[i] = ps2_stubs::memoryCardStatus(i);
                     read[i] = ImGui::GetTime();
                 }
-                std::string shown = s.memoryCards[i].empty() ? std::string(tr("Folder")) : s.memoryCards[i];
+                std::string shown = s.memoryCards[i];
                 if (!s.memoryCards[i].empty())
                     shown += "  ·  " + (!status[i].present ? std::string(tr("not usable")) : !status[i].formatted ? std::string(tr("not formatted"))
                                         : std::to_string(status[i].freeKb) + " KB " + tr("free"));
@@ -498,7 +495,6 @@ namespace ps2host
                 };
                 combo(i ? "Slot 2" : "Slot 1", "The cards are PCSX2's own .ps2 files, in the memcards folder: copy one there and it shows up here. Before the first save of each session a copy goes to memcards/backups. Don't leave the same file open in PCSX2.", shown.c_str(), 365.0f, [&]
                       {
-                          if (ImGui::Selectable(tr("Folder"), s.memoryCards[i].empty())) choose({});
                           for (const std::string &name : ps2_stubs::memoryCardFiles())
                               if (ImGui::Selectable(name.c_str(), name == s.memoryCards[i])) choose(name);
                           if (ImGui::Selectable(tr("New card (8 MB)")))
@@ -605,6 +601,12 @@ namespace ps2host
                                                   "L2", "R2", "L1", "R1", "Triangle", "Circle", "Cross", "Square"};
             static const int order[16] = {4, 6, 7, 5, 14, 13, 15, 12, 10, 11, 8, 9, 1, 2, 3, 0};
             Settings &s = g_runtime->hostSettings();
+            // The game profile's own buttons come first, above the pad's.
+            if (const auto &game = g_runtime->gameMenu(); game.controls)
+            {
+                game.controls();
+                endCard();
+            }
             section("Controller");
             if (slider("Stick dead zone", "How far the sticks move before the game notices. Raise it if the character walks by itself.", s.input.deadzone, 0, 30000, 1000, "%d")) apply();
             if (toggle("Swap confirm and cancel", "Which button confirms in these menus. Off: the bottom button (Cross) confirms and the right one (Circle) cancels. The game's buttons don't change.", s.swapConfirm)) apply();
@@ -784,6 +786,54 @@ namespace ps2host
             ImGui::End();
         }
 
+        void cheatsWindow()
+        {
+            const ImVec2 screen = ImGui::GetIO().DisplaySize;
+            const ImVec2 size(std::min(screen.x - 16.0f * S, 640.0f * S), std::min(screen.y - 16.0f * S, 640.0f * S));
+            ImGui::SetNextWindowPos(ImVec2(screen.x * 0.5f, screen.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+            ImGui::SetNextWindowSize(size);
+            ImGui::Begin("cheats", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+            {
+                Font f(g_heading);
+                ImGui::TextUnformatted(tr("Cheats"));
+            }
+            ImGui::Dummy(ImVec2(0, 4.0f * S));
+            const float footer = 48.0f * S;
+            ImGui::BeginChild("list", ImVec2(0, ImGui::GetContentRegionAvail().y - footer), ImGuiChildFlags_NavFlattened);
+            ImGui::PushItemFlag(ImGuiItemFlags_NoNav, false);
+            ImGui::BeginGroup();
+            const std::vector<ps2cheats::Entry> cheats = ps2cheats::list();
+            if (cheats.empty())
+            {
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextUnformatted(tr("No cheats found. Put .pnach files in the cheats folder, beside the game."));
+                ImGui::PopTextWrapPos();
+            }
+            for (size_t i = 0; i < cheats.size(); ++i)
+            {
+                // names come from the files: numbered, so that two alike stay apart
+                ImGui::PushID(static_cast<int>(i));
+                bool on = cheats[i].on;
+                if (toggle(cheats[i].name.c_str(), nullptr, on))
+                    ps2cheats::set(i, on);
+                if (cheats[i].unsupported)
+                {
+                    Font f(g_small);
+                    ImGui::TextColored(v4(kWeak), "%s", tr("Not supported: it changes code that cannot be interpreted."));
+                }
+                ImGui::PopID();
+            }
+            endCard();
+            ImGui::EndGroup();
+            ImGui::PopItemFlag();
+            ImGui::EndChild();
+            const ImVec2 pads = ImGui::GetStyle().WindowPadding;
+            ImGui::SetCursorPos(ImVec2(size.x - 130.0f * S - pads.x, size.y - 38.0f * S - pads.y));
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            if (button("back", tr("Back"), ImVec2(130.0f * S, 38.0f * S), kAccent, kInk, g_bold)) menu().cheats = false;
+            ImGui::End();
+        }
+
         void helpWindow()
         {
             const ImVec2 screen = ImGui::GetIO().DisplaySize;
@@ -930,7 +980,12 @@ namespace ps2host
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
             if (wide("Continue", kAccent, kInk)) menu().open = false;
             if (wide("Settings", kButton, kText)) menu().settings = true;
-            if (wide("Cheats", kButton, kText)) toast(tr("Coming soon"));
+            if (wide("Cheats", kButton, kText))
+            {
+                // read again, so that a file just added or edited shows up
+                ps2cheats::load("cheats", "cheats_enabled.txt");
+                menu().cheats = true;
+            }
             saveCard(wideness);
             if (wide("Restart", kButton, kText)) menu().restart = menu().quit = true;
             if (wide("Fullscreen", kButton, kText)) { g_runtime->hostSettings().fullscreen = !g_runtime->hostSettings().fullscreen; apply(); }
@@ -1027,7 +1082,7 @@ namespace ps2host
                 b.AddText(r[6]);
             }
             for (const auto &l : kLanguages) (&l == &kLanguages[6] ? b : a).AddText(l.name);
-            a.AddText("×·»…–’");
+            a.AddText("×·»…–’%");
             a.BuildRanges(&latin);
             b.BuildRanges(&japanese);
         }
@@ -1070,7 +1125,10 @@ namespace ps2host
         g_runtime = &runtime;
         ImGuiIO &io = ImGui::GetIO();
         const ImVec2 screen = io.DisplaySize;
-        S = std::clamp(std::min(screen.x / 832.0f, screen.y / 672.0f), 0.7f, 2.0f);
+        const float fit = std::min(screen.x / 816.0f, screen.y / 656.0f);
+        // as large as the monitor's own scale asks for, up to 1.6 times that in a big window, never past the window
+        const float monitor = std::max({1.0f, io.DisplayFramebufferScale.x, g_monitorScale});
+        S = std::clamp(std::min(fit, std::clamp(fit * 0.8f, monitor, monitor * 1.6f)), 0.55f, 4.0f);
         setLanguage(runtime.hostSettings().language);
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
         io.ConfigNavEscapeClearFocusItem = false;
@@ -1091,6 +1149,7 @@ namespace ps2host
         {
             if (menu().settings) settingsWindow();
             else if (menu().help) helpWindow();
+            else if (menu().cheats) cheatsWindow();
             else pauseWindow();
         }
         if (ImGui::GetTime() < g_toastUntil)
@@ -1109,4 +1168,96 @@ namespace ps2host
             if (said.rfind("Saved", 0) != 0) toast(said.c_str());
         }
     }
+
+    void useGameUi()
+    {
+        static ImGuiContext *context = nullptr;
+        if (context)
+            return;
+        IMGUI_CHECKVERSION();
+        context = ImGui::CreateContext(); // never destroyed: the renderer's backend outlives the window
+        ImGui::SetCurrentContext(context);
+        ImGuiIO &io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        loadMenuFonts();
+    }
+
+    bool gameUiWanted() { return menu().open || !overlayLines().empty(); }
+
+    void buildGameUi(PS2Runtime &runtime, float monitorScale)
+    {
+        g_monitorScale = monitorScale;
+        ImGuiIO &io = ImGui::GetIO();
+        const ImVec2 screen = io.DisplaySize;
+        drawMenu(runtime);
+        if (!g_body || screen.x <= 0.0f || screen.y <= 0.0f)
+            return;
+        const float fit = std::min(screen.x / 816.0f, screen.y / 656.0f);
+        const float monitor = std::max({1.0f, io.DisplayFramebufferScale.x, g_monitorScale});
+        const float scale = std::clamp(std::min(fit, std::clamp(fit * 0.8f, monitor, monitor * 1.6f)), 0.55f, 4.0f);
+        ImDrawList *d = ImGui::GetForegroundDrawList();
+        ImGui::PushFont(g_body, g_body->LegacySize * scale);
+        const float m = 8.0f * scale;
+        for (const OverlayLine &line : overlayLines())
+        {
+            // The status lines give way to the menu; notices stay.
+            if (menu().open && line.corner != Corner::BottomLeft)
+                continue;
+            const ImVec2 t = ImGui::CalcTextSize(line.text.c_str());
+            ImVec2 at(m, m);
+            if (line.corner == Corner::TopRight)
+                at.x = screen.x - m - t.x - 16.0f * scale;
+            if (line.corner == Corner::BottomLeft)
+                at.y = screen.y - 44.0f * scale;
+            d->AddRectFilled(at, ImVec2(at.x + t.x + 16.0f * scale, at.y + t.y + 8.0f * scale), IM_COL32(12, 18, 28, 210), 7.0f * scale);
+            d->AddText(ImVec2(at.x + 8.0f * scale, at.y + 4.0f * scale), kText, line.text.c_str());
+        }
+        ImGui::PopFont();
+    }
+}
+
+// The rows a game profile draws in its own tab (host_overlay.h).
+void ps2host::menuSection(const char *title) { section(title); }
+bool ps2host::menuToggle(const char *label, const char *help, bool &on) { return toggle(label, help, on); }
+bool ps2host::menuChoice(const char *label, const char *help, int &value, std::initializer_list<std::pair<int, const char *>> options)
+{
+    return segments<int>(label, help, value, options);
+}
+bool ps2host::menuFaceButtons(const char *label, const char *help, int &face)
+{
+    const int before = face;
+    row(label, help, [&](float right, float middle)
+        {
+            const ImVec2 cell(44.0f * S, 32.0f * S);
+            float x = right - 4.0f * cell.x - 3.0f * 8.0f * S;
+            for (const int each : {2, 1, 3, 0}) // cross, circle, square, triangle
+            {
+                ImGui::SetCursorScreenPos(ImVec2(x, middle - cell.y * 0.5f));
+                const bool picked = before == each;
+                char id[8];
+                std::snprintf(id, sizeof(id), "f%d", each);
+                if (button(id, "", cell, picked ? kAccent : kCard, kText, g_body, 6.0f)) face = each;
+                // Drawn: not every font has these.
+                ImDrawList *d = ImGui::GetWindowDrawList();
+                const ImU32 ink = picked ? kInk : kText;
+                const float r = 7.0f * S, thick = 2.0f * S;
+                const ImVec2 c(x + cell.x * 0.5f, middle);
+                if (each == 2)
+                {
+                    d->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ink, thick);
+                    d->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), ink, thick);
+                }
+                else if (each == 1) d->AddCircle(c, r + S, ink, 24, thick);
+                else if (each == 3) d->AddRect(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ink, 0.0f, 0, thick);
+                else d->AddTriangle(ImVec2(c.x, c.y - r), ImVec2(c.x + r + S, c.y + r), ImVec2(c.x - r - S, c.y + r), ink, thick);
+                x += cell.x + 8.0f * S;
+            }
+        });
+    return face != before;
+}
+bool ps2host::menuButton(const char *label)
+{
+    endCard();
+    return button(label, tr(label), ImVec2(0, 32.0f * S), kButton, kText, g_body);
 }

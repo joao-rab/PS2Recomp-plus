@@ -122,6 +122,7 @@ public:
     bool startVulkanRenderer(SDL_Window *window = nullptr, const GSTexturePackOptions &textures = {});
     bool setTexturePackModes(bool replace, bool dump);
     void setVulkanWindowExtent(uint32_t width, uint32_t height);
+    void setVulkanUi(struct ImDrawData *data, bool redraw);
     void stopVulkanRenderer();
     [[nodiscard]] bool usesVulkanRenderer() const;
     void queueVBlank();

@@ -14,6 +14,8 @@
 #include <iostream>
 #include <sstream>
 
+struct ImDrawData;
+
 namespace
 {
     static constexpr uint32_t kHostFrameWidth = 640u;
@@ -153,6 +155,13 @@ void GS::setVulkanWindowExtent(uint32_t width, uint32_t height)
     std::lock_guard lock(m_backendLifetimeMutex);
     if (m_vulkan)
         m_vulkan->setWindowExtent(width, height);
+}
+
+void GS::setVulkanUi(ImDrawData *data, bool redraw)
+{
+    std::lock_guard lock(m_backendLifetimeMutex);
+    if (m_vulkan)
+        m_vulkan->setUi(data, redraw);
 }
 
 void GS::stopVulkanRenderer()

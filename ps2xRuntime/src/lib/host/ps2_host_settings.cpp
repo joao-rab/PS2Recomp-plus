@@ -149,8 +149,6 @@ namespace
                 return true;
             });
         };
-        choice("host", settings.host, {"raylib", "sdl"});
-        choice("renderer", settings.backend, {"cpu", "vulkan"});
         choice("aspect", settings.present.aspect, {"source", "tv", "wide", "fill"});
         choice("vsync", settings.present.sync, {"off", "fifo", "mailbox"});
         choice("anti_aliasing", settings.present.antiAliasing, {"off", "fxaa", "smaa"});
@@ -198,7 +196,8 @@ namespace
                 // A file name only: the card always lives in the memcards folder.
                 if (!stringValue(text, name) || name.find_first_of("/\\:") != std::string::npos)
                     return false;
-                settings.memoryCards[i] = name;
+                if (!name.empty()) // older files could choose a folder: the default card takes its place
+                    settings.memoryCards[i] = name;
                 return true;
             });
         }
@@ -318,8 +317,6 @@ bool ps2host::save(const Settings &s, const fs::path &path, std::string &error)
         static constexpr const char *aa[] = {"off", "fxaa", "smaa"};
         std::ofstream out(temporary);
         out << std::boolalpha
-            << "host = \"" << (s.host == WindowHost::Sdl ? "sdl" : "raylib") << "\"\n"
-            << "renderer = \"" << (s.backend == Backend::Vulkan ? "vulkan" : "cpu") << "\"\n"
             << "width = " << s.width << "\nheight = " << s.height << '\n'
             << "window_x = " << s.x << "\nwindow_y = " << s.y << '\n'
             << "remember_position = " << s.rememberPosition << "\nfullscreen = " << s.fullscreen << '\n'

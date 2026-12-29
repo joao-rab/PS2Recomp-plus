@@ -1,4 +1,6 @@
 #include "host/host_menu.h"
+#include "host/host_overlay.h"
+#include "runtime/ps2_cheats.h"
 #include "host/host_shortcuts.h"
 #include "runtime/savestate.h"
 #include "ps2x/iop/state_archive.h"
@@ -861,6 +863,7 @@ bool PS2Runtime::initialize(const char *title)
         if (!ps2host::load(m_hostSettings, m_hostSettingsPath, settingsError))
             std::cerr << "[settings] " << settingsError << '\n';
         ps2host::applyEnvironment(m_hostSettings);
+        ps2cheats::load("cheats", "cheats_enabled.txt");
         if (const char *mode = std::getenv("PS2X_HEADLESS"))
             m_headless = std::string_view(mode) == "1";
         if (const char *frames = std::getenv("PS2X_HEADLESS_FRAMES"); m_headless && frames)
@@ -1404,6 +1407,9 @@ PS2Runtime::RecompiledFunction PS2Runtime::resolveRecompiledFunction(uint32_t ad
 {
     if ((address & 3u) != 0u)
         return nullptr;
+
+    if (ps2cheats::interprets(address))
+        return &ps2cheats::interpret;
 
     if (m_overlayResolver)
     {
@@ -2575,6 +2581,7 @@ void PS2Runtime::onHostVBlank()
     const uint64_t count = m_hostVBlankCount.fetch_add(1, std::memory_order_relaxed) + 1;
     if (m_headlessFrames != 0 && count >= m_headlessFrames)
         requestStop();
+    ps2cheats::apply(m_memory.getRDRAM(), [this](uint32_t address) { return resolveRecompiledFunction(address); });
 }
 
 bool PS2Runtime::isStopRequested() const
@@ -2934,6 +2941,13 @@ void PS2Runtime::run()
     if (textures.directory.empty() && (textures.replace || textures.dump))
         std::cerr << "[texture-pack] No game storage key is available" << std::endl;
 
+    if (!m_gameMenu.title.empty())
+    {
+        ps2host::menu().title = m_gameMenu.title;
+        if (m_sdlHost)
+            m_sdlHost->setTitle(m_gameMenu.title.c_str());
+    }
+
     SDL_Window *nativeWindow = m_sdlHost ? m_sdlHost->vulkanWindow() : nullptr;
     const bool nativeVulkan = nativeWindow && m_gs.startVulkanRenderer(nativeWindow, textures);
     if (nativeWindow && !nativeVulkan)
@@ -3032,6 +3046,7 @@ void PS2Runtime::run()
         if (menu().open)
             return;
         bool changed = false;
+        ps2host::setOverlayLanguage(m_hostSettings.language);
         if (hit(ActFast))
             toggleFastForward();
         if (hit(ActFullscreen))
@@ -3046,6 +3061,14 @@ void PS2Runtime::run()
             m_hostSettings.textureReplace = !m_hostSettings.textureReplace, changed = true;
         if (hit(ActDump))
             m_hostSettings.textureDump = !m_hostSettings.textureDump, changed = true;
+        if (hit(ActScale))
+            ps2host::notify(std::string(ps2host::overlayText("Internal resolution")) + ": " + std::to_string(m_hostSettings.scale) + "x");
+        if (hit(ActMute))
+            ps2host::notify(ps2host::overlayText(m_hostSettings.mute ? "Sound off" : "Sound on"));
+        if (hit(ActTextures))
+            ps2host::notify(ps2host::overlayText(m_hostSettings.textureReplace ? "Texture pack on" : "Texture pack off"));
+        if (hit(ActDump))
+            ps2host::notify(ps2host::overlayText(m_hostSettings.textureDump ? "Texture dump on" : "Texture dump off"));
         if (changed)
         {
             applyHostSettings();
@@ -3056,6 +3079,7 @@ void PS2Runtime::run()
         {
             m_stateSlot = (m_stateSlot + 1u) % SaveStateManager::Slots;
             std::cout << "[save-state] Selected slot " << m_stateSlot + 1u << '\n';
+            ps2host::notify("Slot " + std::to_string(m_stateSlot + 1u));
         }
         if (hit(ActSaveState))
             m_saveStates->save(m_stateSlot);
@@ -3070,20 +3094,50 @@ void PS2Runtime::run()
             return;
         using Status = SaveStateManager::Status;
         const char *message = "";
+        const char *notice = "";
         switch (result->status)
         {
-        case Status::Saved: message = "saved"; break;
-        case Status::Loaded: message = "loaded"; break;
-        case Status::Busy: message = "a state operation is already running"; break;
-        case Status::Unavailable: message = "save states are unavailable"; break;
-        case Status::Missing: message = "empty"; break;
-        case Status::Incompatible: message = "incompatible with this game or runtime"; break;
-        case Status::Damaged: message = "damaged state"; break;
-        case Status::Unsafe: message = "no safe checkpoint was available"; break;
-        case Status::DiskError: message = "file operation failed"; break;
+        case Status::Saved: message = "saved"; notice = "State saved"; break;
+        case Status::Loaded: message = "loaded"; notice = "State loaded"; break;
+        case Status::Busy: message = "a state operation is already running"; notice = "Not possible right now, try again"; break;
+        case Status::Unavailable: message = "save states are unavailable"; notice = "Not possible right now, try again"; break;
+        case Status::Missing: message = "empty"; notice = "Empty"; break;
+        case Status::Incompatible: message = "incompatible with this game or runtime"; notice = "From another version"; break;
+        case Status::Damaged: message = "damaged state"; notice = "The state could not be read"; break;
+        case Status::Unsafe: message = "no safe checkpoint was available"; notice = "Not possible right now, try again"; break;
+        case Status::DiskError: message = "file operation failed"; notice = "The state could not be written"; break;
         }
         m_saveStateStatus = "Slot " + std::to_string(result->slot + 1) + ": " + message;
         std::cout << "[save-state] Slot " << result->slot + 1u << ' ' << message << '\n';
+        ps2host::setOverlayLanguage(m_hostSettings.language);
+        ps2host::notify("Slot " + std::to_string(result->slot + 1) + " - " + ps2host::overlayText(notice));
+    };
+
+    auto statusStart = std::chrono::steady_clock::now();
+    uint64_t statusVBlanks = 0;
+    bool statusFast = false, statusFps = false;
+    const auto updateStatusLines = [&]
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const double seconds = std::chrono::duration<double>(now - statusStart).count();
+        const bool toggled = statusFast != m_fastForward || statusFps != m_hostSettings.showFps;
+        if (!toggled && seconds < 0.5)
+            return;
+        const uint64_t vblanks = m_hostVBlankCount.load(std::memory_order_relaxed);
+        const uint32_t frames = ps2host::takePresentedFrames();
+        const double speed = seconds > 0.0 ? double(vblanks - statusVBlanks) / seconds / 59.94 * 100.0 : 0.0;
+        statusStart = now;
+        statusVBlanks = vblanks;
+        statusFast = m_fastForward;
+        statusFps = m_hostSettings.showFps;
+        // Just after a toggle the interval is too short to measure.
+        const std::string percent = toggled ? std::string() : " - " + std::to_string(int(speed + 0.5)) + "%";
+        ps2host::setOverlayLanguage(m_hostSettings.language);
+        ps2host::setStatusLine(ps2host::Corner::TopRight,
+                               m_fastForward ? ">> " + std::string(ps2host::overlayText("Fast forward")) + percent : std::string());
+        ps2host::setStatusLine(ps2host::Corner::TopLeft,
+                               m_hostSettings.showFps && !toggled
+                                   ? std::to_string(int(frames / seconds + 0.5)) + " fps" + percent : std::string());
     };
 
     uint64_t tick = 0;
@@ -3094,6 +3148,7 @@ void PS2Runtime::run()
     {
         reportStateResult();
         sampleProfile(false);
+        updateStatusLines();
         if (m_headless)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -3105,7 +3160,9 @@ void PS2Runtime::run()
             if (!m_sdlHost->pump())
                 break;
             handleShortcuts(m_sdlHost->takeShortcuts());
-            m_sdlHost->drawSettings(*this);
+            ImDrawData *ui = nullptr;
+            if (m_sdlHost->drawUi(*this, ui) && nativeVulkan)
+                m_gs.setVulkanUi(ui, ps2host::menu().open);
             if (ps2host::menu().quit)
                 break;
             m_eeScheduler->setHostPaused(ps2host::menu().open ||

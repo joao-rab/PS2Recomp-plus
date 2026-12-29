@@ -21,6 +21,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <condition_variable>
@@ -141,6 +142,8 @@ struct GSVulkanBackend::Impl
     Vulkan::Device standaloneDevice;
 #if defined(PS2X_HAVE_SDL_HOST)
     std::unique_ptr<SdlVulkanPresenter> presenter;
+    Vulkan::ImageHandle lastImage;
+    std::atomic<bool> redrawQueued{false};
     hostclock::Clock::time_point lastPresent{};
 #endif
     Vulkan::Device *device = &standaloneDevice;
@@ -554,11 +557,16 @@ struct GSVulkanBackend::Impl
         if (presenter)
         {
             const auto now = hostclock::Clock::now();
+            if (frame.image)
+                lastImage = frame.image;
             // Fast forward simulates every vblank without submitting every frame to the display.
             if (frame.image && (hostclock::speedPercent() == 100u ||
                                 now - lastPresent >= std::chrono::milliseconds(15)))
             {
                 lastPresent = now;
+                // The presenter starts a new frame context, which waits for every command buffer still open. A
+                // frame captured from a display blit gets here without the vsync that would have submitted them.
+                gs.flush();
                 presenter->present(*frame.image, presentation);
             }
             return;
@@ -568,6 +576,19 @@ struct GSVulkanBackend::Impl
         latest = std::move(frame);
         ++publishedFrames;
     }
+
+#if defined(PS2X_HAVE_SDL_HOST)
+    // A held game presents nothing, and the menu over it still has to move.
+    void presentAgain()
+    {
+        const auto now = hostclock::Clock::now();
+        if (!presenter || !lastImage || now - lastPresent < std::chrono::milliseconds(15))
+            return;
+        lastPresent = now;
+        gs.flush();
+        presenter->present(*lastImage, presentation);
+    }
+#endif
 
     void present(const GSPresentationRequest &request)
     {
@@ -583,14 +604,23 @@ struct GSVulkanBackend::Impl
         blit.displayPage = single ? static_cast<uint32_t>(((request.pmode & 1u) ?
                                 request.dispfb1 : request.dispfb2) & 0x1FFu) : kNoPage;
         if (policy == GSScanoutPolicy::PreferDisplayBlitSource && single &&
-            blit.capturedPage == blit.displayPage && blit.fresh)
+            blit.capturedPage == blit.displayPage)
         {
-            publish(std::move(blit.capture));
-            blit.fresh = false;
-            ++capturedFrames;
-            const uint32_t page = blit.displayPage + 1u;
-            if (displayPages[0] != page && displayPages[1] != page)
-                displayPages = {page, displayPages[0]};
+            // With no new copy since the last vblank (a 30 fps scene) the picture already shown stays. Scanning
+            // the display buffer out instead would alternate two differently placed images, which shakes.
+            if (blit.fresh)
+            {
+                publish(std::move(blit.capture));
+                blit.fresh = false;
+                ++capturedFrames;
+                const uint32_t page = blit.displayPage + 1u;
+                if (displayPages[0] != page && displayPages[1] != page)
+                    displayPages = {page, displayPages[0]};
+            }
+#if defined(PS2X_HAVE_SDL_HOST)
+            else
+                presentAgain(); // the menu over the game still moves
+#endif
         }
         else
         {
@@ -669,6 +699,25 @@ bool GSVulkanBackend::setTexturePackModes(bool replace, bool dump)
         m_impl->gs.invalidate_all_cached_textures();
         return m_impl->configureTextures(replace, dump);
     });
+}
+
+void GSVulkanBackend::setUi(ImDrawData *data, bool redraw)
+{
+#if defined(PS2X_HAVE_SDL_MENU)
+    if (!m_impl->presenter)
+        return;
+    m_impl->presenter->updateUi(data);
+    // Never waits: showing a picture may need the window's thread, which is the one calling.
+    if (redraw && !m_impl->redrawQueued.exchange(true))
+        m_impl->enqueue({[impl = m_impl.get()]
+        {
+            impl->redrawQueued = false;
+            impl->presentAgain();
+        }});
+#else
+    (void)data;
+    (void)redraw;
+#endif
 }
 
 void GSVulkanBackend::setWindowExtent(uint32_t width, uint32_t height)

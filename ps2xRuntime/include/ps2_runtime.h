@@ -339,6 +339,7 @@ public:
     {
         std::string title;
         std::function<void()> draw;
+        std::function<void()> controls; // the game's own entries at the top of the Controls tab; may be empty
     };
     [[nodiscard]] bool setGameMenu(GameMenu menu);
     [[nodiscard]] const GameMenu &gameMenu() const noexcept { return m_gameMenu; }

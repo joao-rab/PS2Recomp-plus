@@ -22,7 +22,7 @@ namespace ps2host
     void openMenu(bool open)
     {
         menu().open = open;
-        menu().settings = menu().help = menu().capturing = false;
+        menu().settings = menu().help = menu().cheats = menu().capturing = false;
     }
 
     void menuBack()
@@ -30,6 +30,7 @@ namespace ps2host
         if (menu().capturing) menu().capturing = false;
         else if (menu().settings) menu().settings = false;
         else if (menu().help) menu().help = false;
+        else if (menu().cheats) menu().cheats = false;
         else menu().open = false;
     }
 

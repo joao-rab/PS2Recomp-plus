@@ -14,12 +14,15 @@ struct SDL_Window;
 
 namespace ps2x { class StateArchive; }
 
+struct ImDrawData;
 class GSVulkanBackend
 {
 public:
     static std::unique_ptr<GSVulkanBackend> create(std::span<const uint8_t> vram, SDL_Window *window,
                                                  const GSTexturePackOptions &textures);
     bool setTexturePackModes(bool replace, bool dump);
+    // Over the pictures in the game's window (null: nothing). `redraw`: the game is held, show the last one again.
+    void setUi(ImDrawData *data, bool redraw);
     void setWindowExtent(uint32_t width, uint32_t height);
     ~GSVulkanBackend();
 

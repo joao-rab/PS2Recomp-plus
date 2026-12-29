@@ -2,6 +2,8 @@
 
 #include "gs_interface.hpp"
 #include "gs_util.hpp"
+#define XXH_INLINE_ALL
+#include "xxhash.h"
 
 #include <algorithm>
 #include <array>
@@ -39,6 +41,8 @@ public:
         for (auto &version : m_pageVersion)
             ++version;
         m_opacity.clear();
+        m_byContent.clear();
+        m_pageHash.fill({});
     }
 
     void invalidate_clut() override
@@ -140,6 +144,27 @@ public:
         }
 
         uint32_t psm() const { return m_psm; }
+        bool tabled() const { return m_table != nullptr; }
+
+        // units() over a rectangle, row by row: put(address, index of the pixel).
+        template <typename Put>
+        void forEach(uint32_t x, uint32_t y, uint32_t width, uint32_t height, Put put) const
+        {
+            const uint32_t perPage = m_blockUnits * 32u;
+            const uint32_t xMask = (1u << m_widthBits) - 1u, yMask = (1u << m_heightBits) - 1u;
+            size_t index = 0;
+            for (uint32_t row = 0; row < height; ++row)
+            {
+                const uint32_t py = (y + row) & 2047u;
+                const uint16_t *line = m_table + ((py & yMask) << m_widthBits);
+                const uint32_t rowStart = m_base * m_blockUnits + (py >> m_heightBits) * m_rowPages * perPage;
+                for (uint32_t col = 0; col < width; ++col, ++index)
+                {
+                    const uint32_t px = (x + col) & 2047u;
+                    put((rowStart + (px >> m_widthBits) * perPage + line[px & xMask]) & m_unitMask, index);
+                }
+            }
+        }
 
     private:
         template <uint32_t Psm, uint32_t WidthBits, uint32_t HeightBits, uint32_t BlockUnits>
@@ -209,19 +234,21 @@ public:
         const auto *input = static_cast<const uint8_t *>(source);
         const Address address(psm, base, stride);
         PageSet touched{};
-        size_t pixel = 0;
-        for (uint32_t row = 0; row < height; ++row)
-            for (uint32_t col = 0; col < width; ++col, ++pixel)
-            {
-                const auto at = location(address, x + col, y + row);
-                uint32_t value = 0;
-                if (bits == 4u)
-                    value = (input[pixel / 2u] >> ((pixel & 1u) * 4u)) & 15u;
-                else
-                    std::memcpy(&value, input + pixel * (bits / 8u), bits / 8u);
-                store(at, value);
-                touched[at.byte / PageBytes] = true;
-            }
+        if (address.tabled())
+            uploadTabled(input, address, x, y, width, height, touched);
+        else
+        {
+            size_t pixel = 0;
+            for (uint32_t row = 0; row < height; ++row)
+                for (uint32_t col = 0; col < width; ++col, ++pixel)
+                {
+                    const auto at = location(address, x + col, y + row);
+                    uint32_t value = 0;
+                    std::memcpy(&value, input + pixel * (bits / 8u), bits / 8u); // the 4-bit formats are all tabled
+                    store(at, value);
+                    touched[at.byte / PageBytes] = true;
+                }
+        }
         markUpdated(touched);
     }
 
@@ -355,7 +382,7 @@ public:
         if (tw > 10u || th > 10u || (psm != PSMCT32 && (!entries || ((tex0 >> 51u) & 15u) != PSMCT32)))
             return nullptr;
 
-        if (m_opacity.size() >= 512u)
+        if (m_opacity.size() >= 4096u)
             m_opacity.clear();
         auto &entry = m_opacity[tex0];
         if (entry.valid && (!entries || entry.paletteVersion == m_paletteVersion) &&
@@ -365,7 +392,29 @@ public:
         entry = {};
         entry.valid = true;
         entry.paletteVersion = m_paletteVersion;
-        entry.result = measure(tex0, 1u << tw, 1u << th, entries != 0u, entry.pages);
+        // Games upload the same textures again and again, and every upload moves the page version. Reading the
+        // texels costs far more than hashing their pages, so a result is kept by what the texture holds.
+        const auto rect = compute_page_rect(tex0 & 0x3FFFu, 0, 0, 1u << tw, 1u << th, (tex0 >> 14u) & 63u, psm);
+        m_key.clear();
+        m_key.push_back(tex0 & 0x3FFFFFFFFull);
+        visitPages(rect, [&](uint32_t page)
+        {
+            m_key.push_back(pageHash(page));
+            entry.pages.emplace_back(page, pageVersion(page));
+        });
+        for (uint32_t i = 0; i < entries; ++i)
+        {
+            const auto color = paletteColor(tex0, 0, i);
+            m_key.push_back(color ? *color >> 24u : 256u);
+        }
+        const uint64_t key = XXH3_64bits(m_key.data(), m_key.size() * sizeof(uint64_t));
+        if (const auto found = m_byContent.find(key); found != m_byContent.end())
+            return entry.result = found->second;
+        Versions read;
+        entry.result = measure(tex0, 1u << tw, 1u << th, entries != 0u, read);
+        if (m_byContent.size() >= 8192u)
+            m_byContent.clear();
+        m_byContent.emplace(key, entry.result);
         return entry.result;
     }
 
@@ -394,6 +443,18 @@ private:
         uint32_t byte, size, shift;
         uint8_t mask;
     };
+
+    uint64_t pageHash(uint32_t page)
+    {
+        auto &cached = m_pageHash[page];
+        if (!cached.valid || cached.version != m_pageVersion[page])
+        {
+            const uint64_t known = XXH3_64bits(m_known.data() + size_t(page) * PageBytes, PageBytes);
+            cached = {true, m_pageVersion[page],
+                      XXH3_64bits_withSeed(m_vram.data() + size_t(page) * PageBytes, PageBytes, known)};
+        }
+        return cached.hash;
+    }
 
     static Location location(const Address &address, uint32_t x, uint32_t y)
     {
@@ -432,6 +493,68 @@ private:
             std::memcpy(m_vram.data() + at.byte, &pixel, at.size);
         for (uint32_t i = 0; i < at.size; ++i)
             m_known[at.byte + i] |= at.mask;
+    }
+
+    // Menus send whole screens every frame: one loop per format, nothing decided per pixel.
+    void uploadTabled(const uint8_t *input, const Address &address, uint32_t x, uint32_t y, uint32_t width,
+                      uint32_t height, PageSet &touched)
+    {
+        using namespace ParallelGS;
+        uint8_t *vram = m_vram.data(), *known = m_known.data();
+        const auto whole = [&](uint32_t unit, size_t i, auto bytes)
+        {
+            const size_t at = size_t(unit) * bytes;
+            std::memcpy(vram + at, input + i * bytes, bytes);
+            std::memset(known + at, 0xFF, bytes);
+            touched[at / PageBytes] = true;
+        };
+        const auto part = [&](size_t at, uint8_t mask, uint32_t value)
+        {
+            vram[at] = static_cast<uint8_t>((vram[at] & ~mask) | (value & mask));
+            known[at] |= mask;
+            touched[at / PageBytes] = true;
+        };
+        const auto nibble = [&](size_t i) { return uint32_t(input[i / 2u] >> ((i & 1u) * 4u)) & 15u; };
+        const auto each = [&](auto put) { address.forEach(x, y, width, height, put); };
+        switch (address.psm())
+        {
+        case PSMCT32:
+            each([&](uint32_t a, size_t i) { whole(a, i, std::integral_constant<size_t, 4>{}); });
+            break;
+        case PSMCT24:
+            each([&](uint32_t a, size_t i)
+            {
+                const size_t at = size_t(a) * 4u;
+                std::memcpy(vram + at, input + i * 3u, 3u);
+                std::memset(known + at, 0xFF, 3u);
+                touched[at / PageBytes] = true;
+            });
+            break;
+        case PSMCT16: case PSMCT16S:
+            each([&](uint32_t a, size_t i) { whole(a, i, std::integral_constant<size_t, 2>{}); });
+            break;
+        case PSMT8:
+            each([&](uint32_t a, size_t i) { whole(a, i, std::integral_constant<size_t, 1>{}); });
+            break;
+        case PSMT4:
+            each([&](uint32_t a, size_t i)
+            {
+                const uint32_t shift = (a & 1u) * 4u;
+                part(a / 2u, static_cast<uint8_t>(0x0Fu << shift), nibble(i) << shift);
+            });
+            break;
+        case PSMT8H:
+            each([&](uint32_t a, size_t i) { part(size_t(a) * 4u + 3u, 0xFFu, input[i]); });
+            break;
+        case PSMT4HL:
+            each([&](uint32_t a, size_t i) { part(size_t(a) * 4u + 3u, 0x0Fu, nibble(i)); });
+            break;
+        case PSMT4HH:
+            each([&](uint32_t a, size_t i) { part(size_t(a) * 4u + 3u, 0xF0u, nibble(i) << 4u); });
+            break;
+        default:
+            break;
+        }
     }
 
     void markUpdated(const PageSet &touched)
@@ -498,4 +621,12 @@ private:
     uint64_t m_paletteVersion = 0;
     bool m_proveOpacity;
     std::unordered_map<uint64_t, CacheEntry> m_opacity;
+    struct PageHash
+    {
+        bool valid = false;
+        uint64_t version = 0, hash = 0;
+    };
+    std::array<PageHash, Pages> m_pageHash{};
+    std::unordered_map<uint64_t, std::shared_ptr<const ParallelGS::TextureOpacity>> m_byContent;
+    std::vector<uint64_t> m_key;
 };

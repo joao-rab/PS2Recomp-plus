@@ -1,5 +1,7 @@
 #pragma once
 
+#include "host_overlay.h"
+#include "ui_vulkan.h"
 #include "wsi.hpp"
 #include "render_pass.hpp"
 #include "runtime/ps2_host_settings.h"
@@ -91,7 +93,11 @@ public:
             return false;
 
         device().init_frame_contexts(frameContexts);
-        return m_wsi.init_surface_swapchain() && canBlitTo(device().get_swapchain_view(0).get_image());
+        if (!m_wsi.init_surface_swapchain() || !canBlitTo(device().get_swapchain_view(0).get_image()))
+            return false;
+        if (!m_ui.start(device()))
+            std::fprintf(stderr, "[sdl-vulkan] The menu cannot be drawn over the game\n");
+        return true;
     }
 
     Vulkan::Device &device() { return m_wsi.get_device(); }
@@ -158,10 +164,16 @@ public:
                                  {}, {sourceWidth, sourceHeight, 1}, 0, 0, 0, 0, 1, filter);
         }
         commands->image_barrier(target, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer, write,
-                                VK_PIPELINE_STAGE_2_NONE, 0);
+                                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        m_ui.draw(device(), *commands);
         device().submit(commands);
         m_wsi.end_frame();
+        ps2host::countPresentedFrame();
     }
+
+    // SDL thread: takes a copy of what Dear ImGui has just drawn, shown over the pictures from now on.
+    void updateUi(ImDrawData *data) { m_ui.update(device(), data); }
 
 private:
     bool canBlitTo(const Vulkan::Image &image)
@@ -172,6 +184,7 @@ private:
 
     Platform m_platform;
     Vulkan::WSI m_wsi;
+    ps2host::UiVulkan m_ui; // released before the device
     ps2host::Sync m_sync = ps2host::Sync::Fifo;
     bool m_noWait = false;
 };

@@ -27,7 +27,9 @@ public:
     [[nodiscard]] bool fullscreen() const;
     bool usePixelPresentation();
     bool pump();
-    void drawSettings(PS2Runtime &runtime);
+    // The menu and the notices over the game. True when `out` is news: what to draw from now on, null for nothing.
+    bool drawUi(PS2Runtime &runtime, struct ImDrawData *&out);
+    void setTitle(const char *title);
     void present(const uint8_t *rgba, uint32_t width, uint32_t height);
     void drawableSize(uint32_t &width, uint32_t &height) const;
     bool readPad(int port, uint8_t *data, size_t size);

@@ -394,6 +394,7 @@ add_library(ps2_runtime STATIC
     src/lib/host/sdl_host.cpp
     src/lib/host/ps2_host_settings.cpp
     src/lib/host/host_menu_state.cpp
+    src/lib/host/host_overlay.cpp
     src/lib/gs/gs_trace.cpp
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
@@ -403,6 +404,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_vfs.cpp
     src/lib/ps2_runtime.cpp
     src/lib/ps2_savestate.cpp
+    src/lib/ps2_cheats.cpp
     src/lib/ps2_vif1_interpreter.cpp
     src/lib/vu/ps2_vu1_core.cpp
     src/lib/vu/ps2_vu1_upper.cpp
@@ -434,6 +436,10 @@ if(PS2X_ENABLE_SDL_HOST AND NOT PS2X_IS_ANDROID AND NOT PS2X_IS_VITA AND
                 "${PS2X_IMGUI_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
                 "${PS2X_IMGUI_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp")
             target_compile_definitions(ps2_runtime PRIVATE PS2X_HAVE_SDL_MENU=1)
+            if(PS2X_ENABLE_VULKAN_GS)
+                target_sources(ps2_runtime PRIVATE "${PS2X_IMGUI_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
+                target_compile_definitions(ps2_runtime PRIVATE IMGUI_IMPL_VULKAN_USE_VOLK=1)
+            endif()
         endif()
     endif()
 endif()
