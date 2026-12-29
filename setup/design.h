@@ -21,7 +21,6 @@ static void layout(void){
         place(h_edit[i],38,y+27,326,21);
         place(h_browse[i],382,y+20,84,34);
     }
-    place(h_keep,28,358,438,22);
     place(copyBtn,778,110,82,28);
     place(h_log,507,160,352,310);
     place(h_status,28,520,506,38);
@@ -40,7 +39,7 @@ static void set_fonts(void){
     f_title3=make_font(14,FW_SEMIBOLD,L"Segoe UI");
     f_small2=make_font(8,FW_NORMAL,L"Segoe UI");
     for(HWND w=GetWindow(hwnd,GW_CHILD);w;w=GetWindow(w,GW_HWNDNEXT)){
-        HFONT f=w==h_log?f_mono:w==h_start||w==h_status?bold:w==h_keep?f_small:f_ui;
+        HFONT f=w==h_log?f_mono:w==h_start||w==h_status?bold:f_ui;
         SendMessageW(w,WM_SETFONT,(WPARAM)f,TRUE);
     }
     for(int i=0;i<NF;i++) SendMessageW(h_label[i],WM_SETFONT,(WPARAM)f_small,TRUE);
@@ -60,7 +59,6 @@ static void apply_texts(void){
         SetWindowTextW(h_browse[i],T->browse);
         SendMessageW(h_edit[i],EM_SETCUEBANNER,FALSE,(LPARAM)(i==F_CC?T->auto_cc:i==F_ROM?L"*.iso":L""));
     }
-    SetWindowTextW(h_keep,T->keep);
     SetWindowTextW(h_open,T->open);
     SetWindowTextW(copyBtn,T->copy);
     SetWindowTextW(h_start,finished_ok?T->play:T->start);

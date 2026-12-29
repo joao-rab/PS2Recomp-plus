@@ -40,13 +40,13 @@
 #define MINGW_URL L"https://github.com/brechtsanders/winlibs_mingw/releases/download/14.3.0posix-12.0.0-msvcrt-r1/winlibs-x86_64-posix-seh-gcc-14.3.0-mingw-w64msvcrt-12.0.0-r1.zip"
 #define MINGW_SHA256 "fa091f1be38b8de5a3559e461afaa876449e11277dafce7c859c929a5c7e86ef"
 enum { F_ROM, F_CC, F_DEST, NF };
-enum { ID_EDIT=100, ID_BROWSE=120, ID_START=200, ID_OPEN, ID_KEEP, ID_LANG, ID_COPY, ID_LOG };
+enum { ID_EDIT=100, ID_BROWSE=120, ID_START=200, ID_OPEN, ID_LANG, ID_COPY, ID_LOG };
 #include "languages.h"
 #define GAME L"PS2Recomp Plus"
 #define ACCENT RGB(36,108,92)
 #define BRIGHT RGB(120,214,186)
 static HINSTANCE hinst;
-static HWND hwnd,h_label[NF],h_edit[NF],h_browse[NF],h_keep,h_log,h_status,h_start,h_open;
+static HWND hwnd,h_label[NF],h_edit[NF],h_browse[NF],h_log,h_status,h_start,h_open;
 static HFONT f_ui,f_title,f_small,f_mono,f_title2,f_title3,f_small2;
 static UINT dpi = 96;
 static HANDLE job;
@@ -54,7 +54,6 @@ static volatile LONG running, cancel;
 static int finished_ok;
 static wchar_t here[MAX_PATH], ini[MAX_PATH];
 static wchar_t a_rom[MAX_PATH], a_cc[MAX_PATH], a_dest[MAX_PATH];
-static int a_keep;
 
 static int a_auto, stage_now;
 static void fail(const wchar_t *fmt, ...);
@@ -431,7 +430,7 @@ static int compile_jobs(void) {
 	int n = by_cpu < by_mem ? by_cpu : by_mem;
 	return n < 1 ? 1 : n > 32 ? 32 : n;
 }
-typedef struct { wchar_t source[LONGP], object[LONGP]; unsigned long long hash; } Unit;
+typedef struct { wchar_t source[LONGP], object[LONGP]; unsigned long long hash; int function_table; } Unit;
 static Unit *units; static int unit_count, unit_cap;
 static unsigned long long flags_hash;
 
@@ -439,6 +438,9 @@ static int add_unit(const wchar_t *build, const wchar_t *source, const wchar_t *
 	if (unit_count == unit_cap) { unit_cap = unit_cap ? unit_cap * 2 : 512; units = realloc(units, unit_cap * sizeof *units); if (!units) return 0; }
 	Unit *u = &units[unit_count++];
 	wcscpy(u->source, source); swprintf(u->object, LONGP, L"%ls\\obj\\%ls.obj", build, name); u->hash = hash;
+	/* GCC spends minutes optimizing large generated dispatch tables. */
+	u->function_table = !wcscmp(name, L"u_register_functions.cpp");
+	if (u->function_table) u->hash = fnv(u->hash, "-O0", 3);
 	return 1;
 }
 /* Generated files are grouped by the guest address in their name, so that one new function changes one unit. */
@@ -516,20 +518,30 @@ static int compile(const wchar_t *build, const wchar_t *gxx) {
 		else { DeleteFileW(stamp); todo[count++] = i; }
 	}
 	post(L"  %d units (%d kept), %d in parallel\n", unit_count, reused, jobs);
-	ULONGLONG start = GetTickCount64();
+	ULONGLONG start = GetTickCount64(), last_progress = start;
 	while (done < count && !cancel) {
 		/* a few failures are collected before stopping, to fix more than one per run */
 		while (live < jobs && next < count && bad < 10) {
 			Unit *u = &units[todo[next]];
 			wchar_t log[LONGP], cmd[4 * LONGP]; swprintf(log, LONGP, L"%ls.log", u->object);
-			swprintf(cmd, 4 * LONGP, L"\"%ls\" @flags.rsp -c \"%ls\" -o \"%ls\"", gxx, u->source, u->object);
+			swprintf(cmd, 4 * LONGP, L"\"%ls\" @flags.rsp%ls -c \"%ls\" -o \"%ls\"", gxx, u->function_table ? L" -O0" : L"", u->source, u->object);
 			HANDLE p = spawn(cmd, build, log);
 			if (!p) { bad = 10; break; }
 			proc[live] = p; which[live] = todo[next++]; live++;
 		}
 		if (!live) break;
 		DWORD r = WaitForMultipleObjects(live, proc, FALSE, 500);
-		if (r == WAIT_TIMEOUT) continue;
+		if (r == WAIT_TIMEOUT) {
+			ULONGLONG now = GetTickCount64();
+			if (now - last_progress >= 1000) {
+				ULONGLONG spent = (now - start) / 1000;
+				wchar_t line[200];
+				swprintf(line, 200, L"  %d/%d   %llu:%02llu", done, count, spent / 60, spent % 60);
+				if (kept) post_over(line); else { post(L"%ls\n", line); kept = 1; }
+				last_progress = now;
+			}
+			continue;
+		}
 		if (r >= WAIT_OBJECT_0 + live) { bad = 10; break; }
 		int i = r - WAIT_OBJECT_0; DWORD code = 1; GetExitCodeProcess(proc[i], &code); CloseHandle(proc[i]);
 		int s = which[i]; proc[i] = proc[live - 1]; which[i] = which[live - 1]; live--; done++;
@@ -548,7 +560,8 @@ static int compile(const wchar_t *build, const wchar_t *gxx) {
 			free(t);
 		}
 		wchar_t line[200];
-		ULONGLONG spent = (GetTickCount64() - start) / 1000, left = spent * (count - done) / done;
+		last_progress = GetTickCount64();
+		ULONGLONG spent = (last_progress - start) / 1000, left = spent * (count - done) / done;
 		swprintf(line, 200, L"  %d/%d   %llu:%02llu  (~%llu min)", done, count, spent / 60, spent % 60, (left + 59) / 60);
 		if (kept) post_over(line); else { post(L"%ls\n", line); kept = 1; }
 		if (a_auto && done % 10 == 0) wprintf(L"%ls\n", line);
@@ -701,7 +714,7 @@ static DWORD WINAPI worker(LPVOID arg) {
 	if (!step(4)) goto end;
 	post(L"  link...\n");
 	if (!link_game(build, gxx) || !install(build, kit, work)) goto end;
-	if (!a_keep) remove_tree(build);
+	remove_tree(build); /* a failed run keeps it, to resume */
 	post(L"  %ls\\%ls\n", a_dest, game_exe);
 	ok = 1;
 end:
@@ -717,9 +730,8 @@ static const wchar_t *KEYS[NF] = { L"iso", L"compiler", L"dest" };
 static void load_fields(void) {
 	wchar_t v[MAX_PATH], t[MAX_PATH];
 	for (int i = 0; i < NF; i++) { GetPrivateProfileStringW(L"setup", KEYS[i], L"", v, MAX_PATH, ini); SetWindowTextW(h_edit[i], v); }
-	CheckDlgButton(hwnd, ID_KEEP, GetPrivateProfileIntW(L"setup", L"keep", 1, ini) ? BST_CHECKED : BST_UNCHECKED);
 	LANGID ui = PRIMARYLANGID(GetUserDefaultUILanguage());
-	GetPrivateProfileStringW(L"setup", L"lang", ui == LANG_PORTUGUESE ? L"pt" : ui == LANG_SPANISH ? L"es" : L"en", v, 8, ini);
+	GetPrivateProfileStringW(L"setup", L"lang", ui == LANG_PORTUGUESE ? L"pt" : ui == LANG_SPANISH ? L"es" : ui == LANG_FRENCH ? L"fr" : ui == LANG_GERMAN ? L"de" : ui == LANG_ITALIAN ? L"it" : ui == LANG_JAPANESE ? L"ja" : L"en", v, 8, ini);
 	for (int i = 0; i < LANGS; i++) { SendMessageW(lang, CB_ADDSTRING, 0, (LPARAM)languages[i].name); if (!_wcsicmp(v, languages[i].code)) T = &languages[i]; }
 	SendMessageW(lang, CB_SETCURSEL, T - languages, 0);
 	if (!GetWindowTextLengthW(h_edit[F_DEST])) { full(L"..\\game", t); SetWindowTextW(h_edit[F_DEST], t); }
@@ -727,8 +739,6 @@ static void load_fields(void) {
 static void save_fields(void) {
 	wchar_t v[MAX_PATH];
 	for (int i = 0; i < NF; i++) { get_text(i, v, MAX_PATH); WritePrivateProfileStringW(L"setup", KEYS[i], v, ini); }
-	a_keep = IsDlgButtonChecked(hwnd, ID_KEEP) == BST_CHECKED;
-	WritePrivateProfileStringW(L"setup", L"keep", a_keep ? L"1" : L"0", ini);
 	WritePrivateProfileStringW(L"setup", L"lang", T->code, ini);
 }
 

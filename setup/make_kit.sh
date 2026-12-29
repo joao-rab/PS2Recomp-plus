@@ -19,6 +19,10 @@ headers "$SRC/ps2xRuntime/src/lib/Kernel" "$I/kernel"
 headers "$BW/_deps/raylib-src/src" "$I/raylib"
 headers "$BW/_deps/raylib-src/src/external/glfw/include" "$I/glfw"
 headers "$SRC/ps2xIOP/include" "$I/iop"
+# what the profile's own menu and notices use
+cp "$BW/_deps/imgui-src/imgui.h" "$BW/_deps/imgui-src/imconfig.h" "$I/runtime/"
+mkdir -p "$I/runtime/host"
+cp "$SRC/ps2xRuntime/src/lib/host/host_overlay.h" "$I/runtime/host/"
 
 L=$(mktemp -d)
 # the two runner objects that do not depend on the game

@@ -1,4 +1,4 @@
-static void enable_inputs(BOOL on) { for (int i = 0; i < NF; i++) { EnableWindow(h_edit[i], on); EnableWindow(h_browse[i], on); } EnableWindow(h_keep, on); EnableWindow(h_start, on); EnableWindow(lang, on); }
+static void enable_inputs(BOOL on) { for (int i = 0; i < NF; i++) { EnableWindow(h_edit[i], on); EnableWindow(h_browse[i], on); } EnableWindow(h_start, on); EnableWindow(lang, on); }
 
 static void start(void) {
 	get_text(F_ROM, a_rom, MAX_PATH); get_text(F_CC, a_cc, MAX_PATH); get_text(F_DEST, a_dest, MAX_PATH);
@@ -37,7 +37,6 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 			SendMessageW(h_edit[i], EM_SETLIMITTEXT, MAX_PATH - 1, 0);
 			h_browse[i] = mk(L"BUTTON", BS_OWNERDRAW | WS_TABSTOP, 0, ID_BROWSE + i);
 		}
-		h_keep = mk(L"BUTTON", BS_AUTOCHECKBOX | WS_TABSTOP, 0, ID_KEEP);
 		copyBtn = mk(L"BUTTON", BS_OWNERDRAW | WS_TABSTOP, 0, ID_COPY);
 		h_log = mk(L"EDIT", ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP, 0, ID_LOG);
 		SendMessageW(h_log, EM_SETLIMITTEXT, 0, 0);
@@ -75,7 +74,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 		}
 		if (id == ID_COPY) { copy_log(); return 0; }
 		if (id >= ID_EDIT && id < ID_EDIT + NF && (HIWORD(wp) == EN_SETFOCUS || HIWORD(wp) == EN_KILLFOCUS)) InvalidateRect(h, NULL, FALSE);
-		if (finished_ok && (id == ID_KEEP || (id >= ID_EDIT && id < ID_EDIT + NF && HIWORD(wp) == EN_CHANGE))) {
+		if (finished_ok && id >= ID_EDIT && id < ID_EDIT + NF && HIWORD(wp) == EN_CHANGE) {
 			finished_ok = 0; stage = 0; ShowWindow(h_open, SW_HIDE); refresh_status(); SetWindowTextW(h_start, T->start);
 		}
 		if (id >= ID_BROWSE && id < ID_BROWSE + NF) {

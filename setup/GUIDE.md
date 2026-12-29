@@ -1,7 +1,7 @@
 # Recompiling a new game
 
 For a person or an LLM working on a game. There are two ways: the generic setup (`setup.c`, the repetitive part) and
-the tools by hand. **The setup is experimental and has not been run yet**: it compiles, but no game has been built
+the tools by hand. **The setup is experimental**: it can build a game, but no game is confirmed playable
 with it from start to end.
 
 ## The rule
@@ -22,7 +22,6 @@ Without clicks (scripts, LLM agents): write `PS2RecompPlus-Setup.ini` beside the
 iso=C:\games\game.iso
 dest=C:\games\built
 compiler=
-keep=1
 ```
 
 Exit code: 0 built, 1 failed, 2 a field is missing or wrong. An empty `compiler` downloads MinGW-w64 once.
