@@ -710,7 +710,14 @@ namespace ps2x::iop::detail
                     return false;
                 runCycles(kSliceCycles);
             }
-            return rpc.handleSifCommand(packet, size, *this);
+            const bool handled = rpc.handleSifCommand(packet, size, *this);
+            // The command arrives as an interrupt: the thread its handler wakes runs before the EE can
+            // send the next packet. Without this, back-to-back sends overwrite a streaming buffer.
+            constexpr int kIdlePriority = 126;
+            const uint64_t settle = totalCycles + kIopClockHz / 500u;
+            while (totalCycles < settle && kernel.hasReadyAtOrAbove(kIdlePriority - 1))
+                runCycles(kSliceCycles);
+            return handled;
         }
 
         void advanceSpu2()
