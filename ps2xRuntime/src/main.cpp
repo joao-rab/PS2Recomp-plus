@@ -150,19 +150,18 @@ namespace
     }
 
 #if !defined(__ANDROID__) && !defined(PLATFORM_VITA)
-    // Started with no arguments (double click): boot.txt in the current folder gives the guest ELF on the first
-    // line and, optionally, the disc image on the second, both in UTF-8. The log then goes to log.txt.
-    std::vector<std::filesystem::path> readBootFile()
+    // Started with no arguments (double click): settings.toml gives the guest ELF (boot_elf) and, optionally,
+    // the disc image (disc_image). The log then goes to log.txt.
+    std::vector<std::filesystem::path> readBootSettings()
     {
         std::vector<std::filesystem::path> paths;
-        std::ifstream file("boot.txt");
-        std::string line;
-        while (paths.size() < 2 && std::getline(file, line))
+        ps2host::Settings settings;
+        std::string error;
+        if (ps2host::load(settings, ps2host::settingsPath(), error) && !settings.bootElf.empty())
         {
-            if (!line.empty() && line.back() == '\r')
-                line.pop_back();
-            if (!line.empty())
-                paths.push_back(std::filesystem::u8path(line));
+            paths.push_back(std::filesystem::u8path(settings.bootElf));
+            if (!settings.discImage.empty())
+                paths.push_back(std::filesystem::u8path(settings.discImage));
         }
         return paths;
     }
@@ -181,7 +180,7 @@ int main(int argc, char *argv[])
         std::vector<std::filesystem::path> boot;
 #if !defined(__ANDROID__) && !defined(PLATFORM_VITA)
         if (argc < 2)
-            boot = readBootFile();
+            boot = readBootSettings();
         if (!boot.empty())
         {
             std::freopen("log.txt", "w", stdout);

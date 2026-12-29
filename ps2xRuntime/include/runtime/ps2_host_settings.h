@@ -81,6 +81,8 @@ namespace ps2host
         bool textureReplace = false, textureDump = false, stateBackup = false;
         std::string textureRoot = "textures";
         std::string stateRoot = "states";
+        // The guest ELF and the disc image to start with when none is given on the command line.
+        std::string bootElf, discImage;
         // .ps2 files in the memcards folder beside the ELF; empty: the folder mc0 or mc1.
         std::array<std::string, 2> memoryCards{"Mcd001.ps2", "Mcd002.ps2"};
         Input input;

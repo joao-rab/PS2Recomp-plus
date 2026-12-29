@@ -257,6 +257,32 @@ static int same_stamp(const wchar_t *path, unsigned long long h) {
 	char want[24]; sprintf(want, "%016llx", h);
 	int same = !strcmp(b, want); free(b); return same;
 }
+/* one key = "value" line, the value in UTF-8 with TOML escapes */
+static void put_string(FILE *f, const char *key, const wchar_t *value) {
+	static char text[3 * LONGP];
+	if (!WideCharToMultiByte(CP_UTF8, 0, value, -1, text, sizeof text, NULL, NULL)) return;
+	fprintf(f, "%s = \"", key);
+	for (const char *c = text; *c; c++) { if (*c == '\\' || *c == '"') fputc('\\', f); fputc(*c, f); }
+	fputs("\"\r\n", f);
+}
+/* replaces boot_elf and disc_image in the settings and keeps every other line as it was */
+static int set_boot(const wchar_t *path, const wchar_t *elf, const wchar_t *disc) {
+	size_t size = 0; char *old = read_all(path, &size);
+	FILE *f = _wfopen(path, L"wb"); if (!f) { free(old); return 0; }
+	for (size_t at = 0; old && at < size;) {
+		size_t end = at; while (end < size && old[end] != '\n') end++;
+		if (end < size) end++;
+		size_t key = at; while (key < end && (old[key] == ' ' || old[key] == '\t')) key++;
+		if (!(end - key > 8 && !strncmp(old + key, "boot_elf", 8)) && !(end - key > 10 && !strncmp(old + key, "disc_image", 10))) {
+			fwrite(old + at, 1, end - at, f);
+			if (old[end - 1] != '\n') fputs("\r\n", f);
+		}
+		at = end;
+	}
+	put_string(f, "boot_elf", elf); put_string(f, "disc_image", disc);
+	int ok = !ferror(f); free(old);
+	return fclose(f) == 0 && ok;
+}
 static void write_stamp(const wchar_t *path, unsigned long long h) { char t[24]; sprintf(t, "%016llx", h); write_all(path, t, 16); }
 
 /* ---- the disc image (ISO 9660) */
@@ -619,13 +645,10 @@ static int install(const wchar_t *build, const wchar_t *kit, const wchar_t *work
 	swprintf(name, 96, L"%hs", elf_name);
 	join(a, work, L"game.elf"); join(b, a_dest, name);
 	if (!CopyFileW(a, b, FALSE)) { fail(L"Could not write %ls (error %lu)", name, GetLastError()); return 0; }
-	/* the runner reads the program and the disc from boot.txt when started by a double click, and logs to log.txt */
-	static wchar_t text[2 * LONGP];
-	swprintf(text, 2 * LONGP, L"%ls\r\n%ls\r\n", name, a_rom);
-	join(b, a_dest, L"boot.txt");
-	if (!write_utf8(b, text)) { fail(L"Could not write boot.txt"); return 0; }
 	join(b, a_dest, L"settings.toml");
 	if (!exists(b)) write_all(b, "renderer = \"vulkan\"\n", 20);
+	/* the runner reads the program and the disc from there when started by a double click, and logs to log.txt */
+	if (!set_boot(b, name, a_rom)) { fail(L"Could not write settings.toml"); return 0; }
 	join(a, kit, L"licenses"); join(b, a_dest, L"licenses"); mkdirs(b); if (exists(a)) copy_matching(a, L"*", b);
 	return 1;
 }

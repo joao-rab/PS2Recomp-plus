@@ -185,6 +185,8 @@ namespace
         get("shortcut_buttons", [&](auto text) { return arrayValue(text, shortcutPads, 0, (1 << 26) - 1); });
         for (int i = 0; i < Actions; ++i)
             settings.shortcuts[i] = {shortcutKeys[i], shortcutPads[i]};
+        get("boot_elf", [&](auto text) { return stringValue(text, settings.bootElf); });
+        get("disc_image", [&](auto text) { return stringValue(text, settings.discImage); });
         get("texture_root", [&](auto text) { return stringValue(text, settings.textureRoot) && !settings.textureRoot.empty(); });
         get("state_root", [&](auto text) { return stringValue(text, settings.stateRoot) && !settings.stateRoot.empty(); });
         for (int i = 0; i < 2; ++i)
@@ -330,6 +332,8 @@ bool ps2host::save(const Settings &s, const fs::path &path, std::string &error)
             << "pause_unfocused = " << s.pauseUnfocused << '\n'
             << "texture_replace = " << s.textureReplace << "\ntexture_dump = " << s.textureDump << '\n'
             << "state_backup = " << s.stateBackup << "\ndeadzone = " << s.input.deadzone << '\n';
+        if (!s.bootElf.empty()) { out << "boot_elf = "; quoted(out, s.bootElf); out << '\n'; }
+        if (!s.discImage.empty()) { out << "disc_image = "; quoted(out, s.discImage); out << '\n'; }
         out << "texture_root = "; quoted(out, s.textureRoot); out << '\n';
         out << "state_root = "; quoted(out, s.stateRoot); out << '\n';
         out << "memory_card_1 = "; quoted(out, s.memoryCards[0]); out << '\n';
