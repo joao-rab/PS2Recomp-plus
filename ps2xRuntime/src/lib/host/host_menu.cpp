@@ -59,6 +59,7 @@ namespace ps2host
         For g_for = For::Nothing;
         int g_forIndex = 0;
         uint32_t g_forHeld = 0;
+        bool g_forReady = false; // the press that opened the capture has been let go
 
         std::string systemLanguage()
         {
@@ -397,6 +398,8 @@ namespace ps2host
                   });
 
             section("Display");
+            if (const auto &game = g_runtime->gameMenu(); game.display)
+                game.display();
             if (segments<Sync>("VSync", "Classic and No queue show each picture in step with the monitor, without tearing. Classic lines pictures up and can stutter; No queue shows the newest one (where the graphics card can, else it is like Classic). Off doesn't wait and can tear. It changes at once.",
                                s.present.sync, {{Sync::Off, "Off"}, {Sync::Fifo, "Classic"}, {Sync::Mailbox, "No queue"}}))
                 apply();
@@ -527,6 +530,7 @@ namespace ps2host
                 g_for = kind;
                 g_forIndex = index;
                 g_forHeld = 0;
+                g_forReady = false;
                 menu().capturing = true;
             }
         }
@@ -573,6 +577,12 @@ namespace ps2host
                     if (ImGui::IsKeyDown(key)) held |= 1u << p.button;
                 }
                 if (g_for == For::Pad) return;
+                // A cell chosen with the controller is still held here: that press is not part of the shortcut.
+                if (!g_forReady)
+                {
+                    g_forReady = held == 0;
+                    return;
+                }
                 // A combination is taken when it is let go: the first two buttons of it.
                 if (held)
                 {

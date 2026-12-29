@@ -1,6 +1,7 @@
 #pragma once
 
 #include "host_overlay.h"
+#include "../host_clock.h"
 #include "ui_vulkan.h"
 #include "wsi.hpp"
 #include "render_pass.hpp"
@@ -111,10 +112,27 @@ public:
     {
         if (!m_platform.refreshExtent())
             return;
-        if (options.sync != m_sync || options.noWait != m_noWait)
+        ps2host::Sync sync = options.sync;
+        bool noWait = options.noWait;
+        bool following = false;
+        if (!noWait && sync != ps2host::Sync::Off)
         {
-            m_sync = options.sync;
-            m_noWait = options.noWait;
+            // Following the monitor each picture has a refresh of its own: a plain queue keeps them in order. More
+            // pictures than it shows must not make the game wait for it.
+            if (hostclock::followingMonitor())
+            {
+                sync = ps2host::Sync::Fifo;
+                following = true;
+                if (!hostclock::monitorDue())
+                    return;
+            }
+            else if (hostclock::aboveMonitor())
+                noWait = true;
+        }
+        if (sync != m_sync || noWait != m_noWait)
+        {
+            m_sync = sync;
+            m_noWait = noWait;
             // Fast forward shows the newest picture whatever the setting: it neither queues nor tears where the card can.
             const auto mode = m_noWait                       ? Vulkan::PresentMode::UnlockedMaybeTear :
                               m_sync == ps2host::Sync::Off ? Vulkan::PresentMode::UnlockedForceTearing :
@@ -122,6 +140,7 @@ public:
                                                                 Vulkan::PresentMode::SyncToVBlank;
             m_wsi.set_present_mode(mode);
         }
+        const auto began = hostclock::Clock::now();
         if (!m_wsi.begin_frame())
             return;
 
@@ -169,6 +188,8 @@ public:
         m_ui.draw(device(), *commands);
         device().submit(commands);
         m_wsi.end_frame();
+        if (following)
+            hostclock::monitorPresented(hostclock::Clock::now() - began);
         ps2host::countPresentedFrame();
     }
 

@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include "host_shortcuts.h"
+#include "../host_clock.h"
 
 #include "host_menu.h"
 #if defined(PS2X_HAVE_SDL_MENU)
@@ -408,6 +409,19 @@ bool SdlHost::pump()
         };
         next[0].axes[2] = digitalAxis(SDL_SCANCODE_A, SDL_SCANCODE_D, next[0].axes[2]);
         next[0].axes[3] = digitalAxis(SDL_SCANCODE_W, SDL_SCANCODE_S, next[0].axes[3]);
+    }
+
+    // For a frame rate that follows the monitor, as exactly as the system knows it.
+    if (const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(m_impl->window)))
+    {
+        double hz = mode->refresh_rate;
+        if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0)
+        {
+            const double exact = double(mode->refresh_rate_numerator) / mode->refresh_rate_denominator;
+            if (exact - mode->refresh_rate < 1.0 && mode->refresh_rate - exact < 1.0)
+                hz = exact;
+        }
+        hostclock::setMonitorRate(hz);
     }
 
     {

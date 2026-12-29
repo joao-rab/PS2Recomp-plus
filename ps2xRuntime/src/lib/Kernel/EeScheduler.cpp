@@ -1999,7 +1999,7 @@ void EeScheduler::processDueDeadlines()
                 constexpr auto kMaxCatchUp = std::chrono::milliseconds(120);
                 const auto now = std::chrono::steady_clock::now();
                 const unsigned rate = hostclock::nextFrameRate();
-                const uint64_t micros = rate <= 60u ? 16667u : 1000000u / rate;
+                const uint64_t micros = hostclock::frameMicroseconds(rate);
                 const auto period = hostclock::atGuestSpeed(std::chrono::microseconds(micros));
                 const auto hostBase = (now - scheduled.hostDeadline > kMaxCatchUp) ? now : scheduled.hostDeadline;
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,

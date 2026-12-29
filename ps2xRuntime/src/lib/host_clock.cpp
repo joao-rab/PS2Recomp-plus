@@ -36,6 +36,19 @@ namespace
     std::atomic<unsigned> g_wantedRate{60u};
     std::atomic<unsigned> g_rate{60u};
     std::atomic<unsigned> g_videoVBlanks{0u};
+    std::atomic<double> g_monitorHz{60.0};
+    std::atomic<unsigned> g_slack{0u};    // nanoseconds more per picture than the monitor claims
+    std::atomic<int64_t> g_restUntil{0};
+
+    // Faster monitors show each picture two or more times.
+    double followRate()
+    {
+        const double monitor = g_monitorHz.load(std::memory_order_relaxed);
+        double rate = monitor;
+        for (int n = 2; rate > 121.0; ++n)
+            rate = monitor / n;
+        return rate < 59.0 ? 60.0 : rate;
+    }
 
     std::atomic<unsigned> &hostVolume()
     {
@@ -47,7 +60,7 @@ namespace
 unsigned hostclock::speedPercent() { return hostSpeed().load(std::memory_order_relaxed); }
 unsigned hostclock::volumePercent() { return hostVolume().load(std::memory_order_relaxed); }
 
-void hostclock::setFrameRate(unsigned hz) { g_wantedRate.store(std::clamp(hz, 60u, 240u), std::memory_order_relaxed); }
+void hostclock::setFrameRate(unsigned hz) { g_wantedRate.store(hz ? std::clamp(hz, 60u, 240u) : 0u, std::memory_order_relaxed); }
 unsigned hostclock::frameRate() { return g_rate.load(std::memory_order_relaxed); }
 void hostclock::holdVideoRate() { g_videoVBlanks.store(60u, std::memory_order_relaxed); }
 
@@ -56,9 +69,55 @@ unsigned hostclock::nextFrameRate()
     const unsigned video = g_videoVBlanks.load(std::memory_order_relaxed);
     if (video)
         g_videoVBlanks.store(video - 1u, std::memory_order_relaxed);
-    const unsigned rate = video || speedPercent() > 100u ? 60u : g_wantedRate.load(std::memory_order_relaxed);
+    const unsigned wanted = g_wantedRate.load(std::memory_order_relaxed);
+    const unsigned rate = video || speedPercent() > 100u ? 60u
+                          : wanted                       ? wanted
+                                                         : static_cast<unsigned>(followRate() + 0.5);
     g_rate.store(rate, std::memory_order_relaxed);
     return rate;
+}
+
+uint64_t hostclock::frameMicroseconds(unsigned rate)
+{
+    if (followingMonitor() && rate == static_cast<unsigned>(followRate() + 0.5))
+    {
+        // Rounded up: a hair slower than the monitor, so that pictures never pile up in front of it.
+        const auto period = static_cast<uint64_t>(1e9 / followRate()) + g_slack.load(std::memory_order_relaxed);
+        return (period + 999u) / 1000u;
+    }
+    return rate <= 60u ? 16667u : 1000000u / rate;
+}
+
+void hostclock::setMonitorRate(double hz) { g_monitorHz.store(hz > 1.0 ? hz : 60.0, std::memory_order_relaxed); }
+
+bool hostclock::followingMonitor() { return g_wantedRate.load(std::memory_order_relaxed) == 0u && speedPercent() == 100u; }
+
+bool hostclock::aboveMonitor()
+{
+    return g_wantedRate.load(std::memory_order_relaxed) > g_monitorHz.load(std::memory_order_relaxed) + 1.0;
+}
+
+bool hostclock::monitorDue() { return Clock::now().time_since_epoch().count() >= g_restUntil.load(std::memory_order_relaxed); }
+
+void hostclock::monitorPresented(std::chrono::nanoseconds spent)
+{
+    // Made to wait: the pictures come faster than the monitor really takes them (it reports 75, it does 74.97).
+    // The game's clock gives way a little at a time.
+    static unsigned calm = 0u;
+    const unsigned slack = g_slack.load(std::memory_order_relaxed);
+    if (spent > std::chrono::milliseconds(4))
+    {
+        g_slack.store(std::min(slack + 2000u, 40000u), std::memory_order_relaxed);
+        const std::chrono::duration<double> two(2.0 / g_monitorHz.load(std::memory_order_relaxed));
+        g_restUntil.store((Clock::now() + std::chrono::duration_cast<Clock::duration>(two)).time_since_epoch().count(),
+                          std::memory_order_relaxed);
+        calm = 0u;
+    }
+    else if (++calm >= 1200u)
+    {
+        g_slack.store(slack - std::min(slack, 1000u), std::memory_order_relaxed);
+        calm = 0u;
+    }
 }
 
 void hostclock::setSpeedPercent(unsigned speed)

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 
 namespace hostclock
@@ -14,12 +15,21 @@ namespace hostclock
     void setSpeedPercent(unsigned speed);
     void setVolumePercent(unsigned volume);
 
-    // Vblanks a second. 60 is the console; a game profile that scales its own step may ask for more.
+    // Vblanks a second. 60 is the console; a game profile that scales its own step may ask for more, or 0 to follow
+    // the monitor.
     // Videos count vblanks, and fast forward would only add frames, so both are held at 60.
     void setFrameRate(unsigned hz);
     unsigned frameRate();     // in use since the last vblank
     unsigned nextFrameRate(); // the scheduler calls it at each vblank
     void holdVideoRate();     // a video picture was asked for
+    uint64_t frameMicroseconds(unsigned rate); // between two vblanks at the rate in use
+
+    // The window reports what its monitor refreshes at; the presenter asks how to hand pictures to it.
+    void setMonitorRate(double hz);
+    bool followingMonitor(); // one picture for each refresh
+    bool aboveMonitor();     // more pictures than the monitor shows
+    bool monitorDue();       // false while a queue in front of the monitor empties
+    void monitorPresented(std::chrono::nanoseconds spent);
     void sleepFor(std::chrono::nanoseconds duration);
 
     template <typename Rep, typename Period>
