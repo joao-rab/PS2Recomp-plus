@@ -1,4 +1,5 @@
 #include "runtime/ps2_ipu.h"
+#include "host_clock.h"
 
 #include <algorithm>
 #include <cmath>
@@ -436,6 +437,9 @@ void Ps2Ipu::runCommand()
     try
     {
         executeCommand();
+        // A game that decodes its own videos runs them at the console's rate, like the MPEG library's.
+        if ((m_cmd >> 28) == kCmdCsc)
+            hostclock::holdVideoRate();
         m_pending = false;
         m_busy = false;
         discardConsumed();

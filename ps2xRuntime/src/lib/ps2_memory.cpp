@@ -168,6 +168,8 @@ namespace
         576000ull,
         15734ull,
     };
+    constexpr uint64_t kHBlank480pHz = 31469ull;
+    bool g_progressiveScan = false; // set by SetGsCrt; a save state keeps the running game's choice
 
     inline bool decodeEeTimerRegister(uint32_t address, size_t &timerIndex, uint32_t &offset)
     {
@@ -452,6 +454,11 @@ bool PS2Memory::initialize(size_t ramSize)
     }
 }
 
+void PS2Memory::setProgressiveScan(bool progressive) noexcept
+{
+    g_progressiveScan = progressive;
+}
+
 void PS2Memory::resetEeTimers() noexcept
 {
     m_eeTimers = {};
@@ -487,7 +494,8 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
             continue;
         }
 
-        const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
+        const uint32_t clockSelect = timer.mode & kEeTimerModeClksMask;
+        const uint64_t clockHz = clockSelect == 3u && g_progressiveScan ? kHBlank480pHz : kEeTimerClockHz[clockSelect];
         const uint64_t wholeSeconds = eeCycles / kEeClockHz;
         const uint64_t remainingCycles = eeCycles % kEeClockHz;
         const uint64_t scaled = remainingCycles * clockHz + timer.clockRemainder;
@@ -575,7 +583,8 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
             continue;
         }
 
-        const uint64_t clockHz = kEeTimerClockHz[timer.mode & kEeTimerModeClksMask];
+        const uint32_t clockSelect = timer.mode & kEeTimerModeClksMask;
+        const uint64_t clockHz = clockSelect == 3u && g_progressiveScan ? kHBlank480pHz : kEeTimerClockHz[clockSelect];
         const uint64_t numerator = eventTicks * kEeClockHz - timer.clockRemainder;
         const uint64_t cycles = (numerator + clockHz - 1u) / clockHz;
         nearest = std::min(nearest, std::max<uint64_t>(1u, cycles));

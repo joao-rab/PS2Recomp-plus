@@ -324,6 +324,8 @@ public:
 
     // EE timers advance from the scheduler's emulated EE-cycle clock. The
     // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
+    // 480p draws lines twice as fast as interlaced NTSC, and games time waits by counting them.
+    static void setProgressiveScan(bool progressive) noexcept;
     uint32_t advanceEeTimers(uint64_t eeCycles) noexcept;
     [[nodiscard]] uint64_t cyclesUntilNextEeTimerInterrupt() const noexcept;
     void resetEeTimers() noexcept;
