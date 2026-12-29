@@ -41,6 +41,7 @@
 #include "runtime/gs/gs_trace.h"
 #include <atomic>
 #include <cstdio>
+#include <ctime>
 #include <cinttypes>
 #include <cstdlib>
 #include <thread>
@@ -3079,7 +3080,15 @@ void PS2Runtime::run()
         {
             m_stateSlot = (m_stateSlot + 1u) % SaveStateManager::Slots;
             std::cout << "[save-state] Selected slot " << m_stateSlot + 1u << '\n';
-            ps2host::notify("Slot " + std::to_string(m_stateSlot + 1u));
+            std::string said = "Slot " + std::to_string(m_stateSlot + 1u);
+            const SaveStateManager::SlotInfo info = m_saveStates->slot(m_stateSlot);
+            char when[40] = "";
+            if (!info.occupied)
+                said += std::string(" - ") + ps2host::overlayText("Empty");
+            else if (const std::tm *t = info.timestamp ? std::localtime(&info.timestamp) : nullptr;
+                     t && std::strftime(when, sizeof(when), "%d/%m/%Y %H:%M", t))
+                said += std::string(" - ") + when;
+            ps2host::notify(said);
         }
         if (hit(ActSaveState))
             m_saveStates->save(m_stateSlot);
