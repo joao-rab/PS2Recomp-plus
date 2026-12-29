@@ -1993,15 +1993,15 @@ void EeScheduler::processDueDeadlines()
         {
             if (scheduled.event.type == EeEventType::VBlankStart)
             {
-                // A vblank that fired more than a period late (the GS or EE fell behind real
-                // time) is re-anchored to now. Chaining from the missed deadline would leave a
-                // backlog of past deadlines that fire back-to-back once the load drops, running
-                // the game faster than real time until the debt is repaid.
+                // A late vblank is made up for by running the next ones early, so guest time (and the
+                // audio made from it) is not lost. Beyond this much debt the clock restarts from now
+                // instead of running the game visibly fast until it is repaid.
+                constexpr auto kMaxCatchUp = std::chrono::milliseconds(120);
                 const auto now = std::chrono::steady_clock::now();
                 const unsigned rate = hostclock::nextFrameRate();
                 const uint64_t micros = rate <= 60u ? 16667u : 1000000u / rate;
                 const auto period = hostclock::atGuestSpeed(std::chrono::microseconds(micros));
-                const auto hostBase = (now - scheduled.hostDeadline > period) ? now : scheduled.hostDeadline;
+                const auto hostBase = (now - scheduled.hostDeadline > kMaxCatchUp) ? now : scheduled.hostDeadline;
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                               hostBase + hostclock::atGuestSpeed(kVBlankDuration),
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
