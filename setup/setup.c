@@ -562,7 +562,7 @@ static int compile(const wchar_t *build, const wchar_t *gxx) {
 			if (now - last_progress >= 1000) {
 				ULONGLONG spent = (now - start) / 1000;
 				wchar_t line[200];
-				swprintf(line, 200, L"  %d/%d   %llu:%02llu", done, count, spent / 60, spent % 60);
+				swprintf(line, 200, L"  %d/%d (%d%%)   %llu:%02llu", done, count, done * 100 / count, spent / 60, spent % 60);
 				if (kept) post_over(line); else { post(L"%ls\n", line); kept = 1; }
 				last_progress = now;
 			}
@@ -588,7 +588,7 @@ static int compile(const wchar_t *build, const wchar_t *gxx) {
 		wchar_t line[200];
 		last_progress = GetTickCount64();
 		ULONGLONG spent = (last_progress - start) / 1000, left = spent * (count - done) / done;
-		swprintf(line, 200, L"  %d/%d   %llu:%02llu  (~%llu min)", done, count, spent / 60, spent % 60, (left + 59) / 60);
+		swprintf(line, 200, L"  %d/%d (%d%%)   %llu:%02llu  (~%llu min)", done, count, done * 100 / count, spent / 60, spent % 60, (left + 59) / 60);
 		if (kept) post_over(line); else { post(L"%ls\n", line); kept = 1; }
 		if (a_auto && done % 10 == 0) wprintf(L"%ls\n", line);
 	}
