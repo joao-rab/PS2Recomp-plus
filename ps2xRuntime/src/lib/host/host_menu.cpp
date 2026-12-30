@@ -403,8 +403,18 @@ namespace ps2host
             if (segments<Sync>("VSync", "Classic and No queue show each picture in step with the monitor, without tearing. Classic lines pictures up and can stutter; No queue shows the newest one (where the graphics card can, else it is like Classic). Off doesn't wait and can tear. It changes at once.",
                                s.present.sync, {{Sync::Off, "Off"}, {Sync::Fifo, "Classic"}, {Sync::Mailbox, "No queue"}}))
                 apply();
-            if (segments<Aspect>("Picture shape", "Source keeps the shape of the game's picture. 4:3 and 16:9 force one. Fill uses the whole window.",
-                                 s.present.aspect, {{Aspect::Source, "Source"}, {Aspect::Tv, "4:3"}, {Aspect::Wide, "16:9"}, {Aspect::Fill, "Fill"}}))
+            if (g_gameAdaptsShape.load())
+            {
+                Aspect shown = s.present.aspect == Aspect::Source ? Aspect::Tv : s.present.aspect;
+                if (segments<Aspect>("Picture shape", "The game's camera follows the shape chosen, showing more to the sides instead of stretching. Fill follows the window. Menus and the HUD are stretched.",
+                                     shown, {{Aspect::Tv, "4:3"}, {Aspect::Wide, "16:9"}, {Aspect::Ultra, "21:9"}, {Aspect::Super, "32:9"}, {Aspect::Fill, "Fill"}}))
+                {
+                    s.present.aspect = shown;
+                    apply();
+                }
+            }
+            else if (segments<Aspect>("Picture shape", "Source keeps the shape of the game's picture. The others force one, stretching it. Fill uses the whole window.",
+                                      s.present.aspect, {{Aspect::Source, "Source"}, {Aspect::Tv, "4:3"}, {Aspect::Wide, "16:9"}, {Aspect::Ultra, "21:9"}, {Aspect::Super, "32:9"}, {Aspect::Fill, "Fill"}}))
                 apply();
             if (segments<bool>("Filter", "How the picture looks scaled up to the window: smooth, or with plain square pixels.", s.present.sharp, {{false, "Smooth"}, {true, "Pixels"}}))
                 apply();
@@ -449,6 +459,10 @@ namespace ps2host
             if (segments<AntiAliasing>("Antialiasing", "Smooths the jagged edges of the finished picture. FXAA is light and softens the text a little. SMAA keeps it sharper. It adds to what a higher resolution already does. With Vulkan.",
                                        s.present.antiAliasing, {{AntiAliasing::Off, "Off"}, {AntiAliasing::Fxaa, "FXAA"}, {AntiAliasing::Smaa, "SMAA"}}))
                 apply();
+            if (toggle("FSR 1", "Sharpens the picture with AMD FidelityFX Super Resolution 1. When the window is larger than the picture, such as 4K, FSR also enlarges it. With Vulkan.", s.present.fsr))
+                apply();
+            if (s.present.fsr && slider("FSR 1 sharpness", "How strong the sharpening of FSR 1 is.", s.present.fsrSharpness, 0, 100, 5, "%d%%"))
+                apply();
             section("Textures");
             if (toggle("Texture pack", "Uses the PNG files in the game's replacements folder, inside textures, named as PCSX2 names them. With Vulkan.", s.textureReplace))
                 apply();
@@ -459,10 +473,6 @@ namespace ps2host
         void systemTab()
         {
             Settings &s = g_runtime->hostSettings();
-            if (toggle("FSR 1", "Sharpens the picture with AMD FidelityFX Super Resolution 1. When the window is larger than the picture, such as 4K, FSR also enlarges it. With Vulkan.", s.present.fsr))
-                apply();
-            if (s.present.fsr && slider("FSR 1 sharpness", "How strong the sharpening of FSR 1 is.", s.present.fsrSharpness, 0, 100, 5, "%d%%"))
-                apply();
             section("System");
             if (slider("Game speed", "How fast the game runs. 100% is the console's speed.", s.speed, 100, 800, 25, "%d%%")) apply();
             if (slider("Fast forward speed", "How fast fast forward goes, against normal speed. What your PC can't reach, it doesn't.", s.fastSpeed, 100, 800, 25, "%d%%"))

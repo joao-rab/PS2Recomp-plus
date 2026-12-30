@@ -1,13 +1,14 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <string>
 
 namespace ps2host
 {
-    enum class Aspect : uint8_t { Source, Tv, Wide, Fill };
+    enum class Aspect : uint8_t { Source, Tv, Wide, Fill, Ultra, Super };
     enum class Sync : uint8_t { Off, Fifo, Mailbox };
     enum class AntiAliasing : uint8_t { Off, Fxaa, Smaa };
 
@@ -17,9 +18,9 @@ namespace ps2host
         Sync sync = Sync::Fifo;
         AntiAliasing antiAliasing = AntiAliasing::Off;
         bool sharp = false;
-        bool noWait = false; // Set while fast forwarding, never saved.
         bool fsr = false; // FSR 1 when the window is larger than the picture; only with the Vulkan window.
         int fsrSharpness = 90; // Percent of RCAS's strongest sharpening.
+        bool noWait = false; // Set while fast forwarding, never saved.
 
         bool operator==(const Presentation &) const = default;
     };
@@ -29,14 +30,35 @@ namespace ps2host
         float x, y, width, height;
     };
 
+    // A game whose profile widens its own camera sets adapts: the picture then takes the chosen shape (Fill: the
+    // window's, from 4:3 to 32:9) and the profile reads ratio to set the camera.
+    inline std::atomic<bool> g_gameAdaptsShape{false};
+    inline std::atomic<float> g_gamePictureRatio{4.0f / 3.0f};
+
     inline Destination fit(float outputWidth, float outputHeight, float width, float height, Aspect aspect)
     {
-        if (aspect == Aspect::Fill)
+        const bool adapts = g_gameAdaptsShape.load(std::memory_order_relaxed);
+        if (aspect == Aspect::Fill && !adapts)
             return {0.0f, 0.0f, outputWidth, outputHeight};
         if (aspect == Aspect::Tv)
             width = height * 4.0f / 3.0f;
         else if (aspect == Aspect::Wide)
             width = height * 16.0f / 9.0f;
+        else if (aspect == Aspect::Ultra)
+            width = height * 64.0f / 27.0f;
+        else if (aspect == Aspect::Super)
+            width = height * 32.0f / 9.0f;
+        if (adapts)
+        {
+            float ratio = width / height;
+            if (aspect == Aspect::Source)
+                ratio = 4.0f / 3.0f;
+            else if (aspect == Aspect::Fill && outputHeight > 0.0f)
+                ratio = outputWidth / outputHeight;
+            ratio = ratio < 4.0f / 3.0f ? 4.0f / 3.0f : ratio > 32.0f / 9.0f ? 32.0f / 9.0f : ratio;
+            g_gamePictureRatio.store(ratio, std::memory_order_relaxed);
+            width = height * ratio;
+        }
         const float scale = outputWidth / width < outputHeight / height ? outputWidth / width : outputHeight / height;
         width *= scale;
         height *= scale;

@@ -149,7 +149,7 @@ namespace
                 return true;
             });
         };
-        choice("aspect", settings.present.aspect, {"source", "tv", "wide", "fill"});
+        choice("aspect", settings.present.aspect, {"source", "tv", "wide", "fill", "ultrawide", "superwide"});
         choice("vsync", settings.present.sync, {"off", "fifo", "mailbox"});
         choice("anti_aliasing", settings.present.antiAliasing, {"off", "fxaa", "smaa"});
         number("width", settings.width, 0, 7680);
@@ -316,7 +316,7 @@ bool ps2host::save(const Settings &s, const fs::path &path, std::string &error)
 
     const auto temporary = staging / "settings.toml";
     {
-        static constexpr const char *aspect[] = {"source", "tv", "wide", "fill"};
+        static constexpr const char *aspect[] = {"source", "tv", "wide", "fill", "ultrawide", "superwide"};
         static constexpr const char *sync[] = {"off", "fifo", "mailbox"};
         static constexpr const char *aa[] = {"off", "fxaa", "smaa"};
         std::ofstream out(temporary);
