@@ -2,6 +2,7 @@
 
 #include "runtime/ps2_host_settings.h"
 #include "device.hpp"
+#include "gs_fullscreen_program.h"
 
 #include <array>
 #include <cstdio>
@@ -100,15 +101,15 @@ namespace
             if (!smaa)
             {
                 if (!m_programs[0])
-                    m_programs[0] = device.request_program(k_quad_vert, sizeof(k_quad_vert), k_fxaa_frag, sizeof(k_fxaa_frag));
+                    m_programs[0] = ps2host::requestFullscreenProgram(device, k_quad_vert, sizeof(k_quad_vert), k_fxaa_frag, sizeof(k_fxaa_frag), 1, 16);
                 return m_programs[0] != nullptr;
             }
             if (!m_programs[1])
-                m_programs[1] = device.request_program(k_smaa1_vert, sizeof(k_smaa1_vert), k_smaa1_frag, sizeof(k_smaa1_frag));
+                m_programs[1] = ps2host::requestFullscreenProgram(device, k_smaa1_vert, sizeof(k_smaa1_vert), k_smaa1_frag, sizeof(k_smaa1_frag), 1, 16);
             if (!m_programs[2])
-                m_programs[2] = device.request_program(k_smaa2_vert, sizeof(k_smaa2_vert), k_smaa2_frag, sizeof(k_smaa2_frag));
+                m_programs[2] = ps2host::requestFullscreenProgram(device, k_smaa2_vert, sizeof(k_smaa2_vert), k_smaa2_frag, sizeof(k_smaa2_frag), 3, 16);
             if (!m_programs[3])
-                m_programs[3] = device.request_program(k_smaa3_vert, sizeof(k_smaa3_vert), k_smaa3_frag, sizeof(k_smaa3_frag));
+                m_programs[3] = ps2host::requestFullscreenProgram(device, k_smaa3_vert, sizeof(k_smaa3_vert), k_smaa3_frag, sizeof(k_smaa3_frag), 2, 16);
             if (!m_area)
                 m_area = lookup(device, AREATEX_WIDTH, AREATEX_HEIGHT, VK_FORMAT_R8G8_UNORM, areaTexBytes);
             if (!m_search)
