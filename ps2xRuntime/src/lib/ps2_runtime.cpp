@@ -245,7 +245,8 @@ namespace
 
     void copyVu0ContextToState(const R5900Context *ctx, VU1State &state)
     {
-        std::memset(&state, 0, sizeof(state));
+        // vf, vi and acc are written in full below; only what comes after them needs clearing.
+        std::memset(&state.q, 0, sizeof(state) - offsetof(VU1State, q));
 
         for (uint32_t i = 0; i < 32u; ++i)
         {
@@ -1311,10 +1312,12 @@ bool PS2Runtime::registerFunction(uint32_t address, RecompiledFunction func)
     return replaceFunction(address, func);
 }
 
-bool PS2Runtime::setOverlayResolver(OverlayResolver resolver)
+bool PS2Runtime::setOverlayResolver(OverlayResolver resolver, AddressRange range, AddressRange second)
 {
     if (m_gameConfigurationLocked)
         return false;
+    m_overlayRanges[0] = range;
+    m_overlayRanges[1] = second;
     m_overlayResolver = std::move(resolver);
     return true;
 }
@@ -1413,7 +1416,8 @@ PS2Runtime::RecompiledFunction PS2Runtime::resolveRecompiledFunction(uint32_t ad
     if (ps2cheats::interprets(address))
         return &ps2cheats::interpret;
 
-    if (m_overlayResolver)
+    const auto within = [address](const AddressRange &range) { return address - range.first < range.second - range.first; };
+    if ((within(m_overlayRanges[0]) || within(m_overlayRanges[1])) && m_overlayResolver)
     {
         const auto resolved = m_overlayResolver(m_memory.rdramView(), address);
         if (resolved.has_value())
@@ -1758,7 +1762,8 @@ void PS2Runtime::executeVU0Microprogram(uint8_t *rdram, R5900Context *ctx, uint3
         return;
     }
 
-    m_vu0.reset();
+    // The copy sets the whole state and execute() clears the pipelines.
+    m_vu0.restartClock();
     copyVu0ContextToState(ctx, m_vu0.state());
     m_vu0.execute(vu0Code, PS2_VU0_CODE_SIZE,
                   vu0Data, PS2_VU0_DATA_SIZE,
@@ -1806,6 +1811,8 @@ void PS2Runtime::handleBreak(uint8_t *rdram, R5900Context *ctx)
 
 void PS2Runtime::drainCompletedDmacHandlers(uint8_t *rdram)
 {
+    if (!m_memory.hasCompletedDmacCauses())
+        return;
     for (uint32_t cause : m_memory.consumeCompletedDmacCauses())
     {
         ps2_syscalls::dispatchDmacHandlersForCause(rdram, this, cause);
@@ -2400,6 +2407,134 @@ void PS2Runtime::excludeAsyncCallbackStackRange(uint32_t base, uint32_t end)
     const uint32_t alignedBase = base & ~(kGuestHeapDefaultAlignment - 1u);
     // A main stack that covers the whole reservation leaves no callback stack space.
     m_asyncCallbackStackTop = std::max(m_asyncCallbackStackFloor, alignedBase);
+}
+
+namespace
+{
+    // Offset of a naturally aligned access inside the scratchpad, or PS2_SCRATCHPAD_SIZE.
+    template <typename T>
+    inline uint32_t scratchpadSlot(uint32_t address)
+    {
+        const uint32_t offset = address - PS2_SCRATCHPAD_BASE;
+        return offset < PS2_SCRATCHPAD_SIZE && (offset & (sizeof(T) - 1u)) == 0u ? offset : PS2_SCRATCHPAD_SIZE;
+    }
+}
+
+uint8_t PS2Runtime::LoadUpper8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+{
+    if (const uint32_t slot = scratchpadSlot<uint8_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        uint8_t value;
+        std::memcpy(&value, m_memory.getScratchpad() + slot, sizeof(value));
+        return value;
+    }
+    return isSpecialAddress(vaddr) ? Load8(rdram, ctx, vaddr) : FAST_READ8(vaddr);
+}
+
+uint16_t PS2Runtime::LoadUpper16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+{
+    if (const uint32_t slot = scratchpadSlot<uint16_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        uint16_t value;
+        std::memcpy(&value, m_memory.getScratchpad() + slot, sizeof(value));
+        return value;
+    }
+    return isSpecialAddress(vaddr) ? Load16(rdram, ctx, vaddr) : FAST_READ16(vaddr);
+}
+
+uint32_t PS2Runtime::LoadUpper32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+{
+    if (const uint32_t slot = scratchpadSlot<uint32_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        uint32_t value;
+        std::memcpy(&value, m_memory.getScratchpad() + slot, sizeof(value));
+        return value;
+    }
+    return isSpecialAddress(vaddr) ? Load32(rdram, ctx, vaddr) : FAST_READ32(vaddr);
+}
+
+uint64_t PS2Runtime::LoadUpper64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+{
+    if (const uint32_t slot = scratchpadSlot<uint64_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        uint64_t value;
+        std::memcpy(&value, m_memory.getScratchpad() + slot, sizeof(value));
+        return value;
+    }
+    return isSpecialAddress(vaddr) ? Load64(rdram, ctx, vaddr) : FAST_READ64(vaddr);
+}
+
+__m128i PS2Runtime::LoadUpper128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)
+{
+    if (const uint32_t slot = scratchpadSlot<__m128i>(vaddr & ~0xFu); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        __m128i value;
+        std::memcpy(&value, m_memory.getScratchpad() + slot, sizeof(value));
+        return value;
+    }
+    return isSpecialAddress(vaddr) ? Load128(rdram, ctx, vaddr) : FAST_READ128(vaddr);
+}
+
+void PS2Runtime::StoreUpper8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value)
+{
+    if (const uint32_t slot = scratchpadSlot<uint8_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        std::memcpy(m_memory.getScratchpad() + slot, &value, sizeof(value));
+    }
+    else if (isSpecialAddress(vaddr))
+        Store8(rdram, ctx, vaddr, value);
+    else
+        FAST_WRITE8(vaddr, value);
+}
+
+void PS2Runtime::StoreUpper16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value)
+{
+    if (const uint32_t slot = scratchpadSlot<uint16_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        std::memcpy(m_memory.getScratchpad() + slot, &value, sizeof(value));
+    }
+    else if (isSpecialAddress(vaddr))
+        Store16(rdram, ctx, vaddr, value);
+    else
+        FAST_WRITE16(vaddr, value);
+}
+
+void PS2Runtime::StoreUpper32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value)
+{
+    if (const uint32_t slot = scratchpadSlot<uint32_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        std::memcpy(m_memory.getScratchpad() + slot, &value, sizeof(value));
+        if (m_memory.hasCompletedDmacCauses())
+            drainCompletedDmacHandlers(rdram);
+    }
+    else if (isSpecialAddress(vaddr))
+        Store32(rdram, ctx, vaddr, value);
+    else
+        FAST_WRITE32(vaddr, value);
+}
+
+void PS2Runtime::StoreUpper64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value)
+{
+    if (const uint32_t slot = scratchpadSlot<uint64_t>(vaddr); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        std::memcpy(m_memory.getScratchpad() + slot, &value, sizeof(value));
+    }
+    else if (isSpecialAddress(vaddr))
+        Store64(rdram, ctx, vaddr, value);
+    else
+        FAST_WRITE64(vaddr, value);
+}
+
+void PS2Runtime::StoreUpper128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m128i value)
+{
+    if (const uint32_t slot = scratchpadSlot<__m128i>(vaddr & ~0xFu); slot != PS2_SCRATCHPAD_SIZE)
+    {
+        std::memcpy(m_memory.getScratchpad() + slot, &value, sizeof(value));
+    }
+    else if (isSpecialAddress(vaddr))
+        Store128(rdram, ctx, vaddr, value);
+    else
+        FAST_WRITE128(vaddr, value);
 }
 
 uint8_t PS2Runtime::Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr)

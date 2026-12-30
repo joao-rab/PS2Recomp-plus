@@ -315,6 +315,8 @@ PS2Memory::~PS2Memory()
 
 void PS2Memory::state(ps2x::StateArchive &a)
 {
+    if (!a.loading())
+        syncEeTimers();
     a.section("ee.ram", [&]
     {
         a.raw(m_rdram, m_rdramSize);
@@ -343,9 +345,12 @@ void PS2Memory::state(ps2x::StateArchive &a)
           m_toIpuLastTag, m_ipu);
         std::lock_guard lock(m_completedDmacMutex);
         a(m_completedDmacCauses);
+        m_dmacCausesReady.store(!m_completedDmacCauses.empty(), std::memory_order_release);
     });
     if (a.loading())
     {
+        m_timerBacklog = m_timerLimit = 0u;
+        m_timerRaised = 0u;
         markVU0CodeModified();
         markVU1CodeModified();
     }
@@ -384,6 +389,7 @@ bool PS2Memory::initialize(size_t ramSize)
     {
         std::lock_guard<std::mutex> lock(m_completedDmacMutex);
         m_completedDmacCauses.clear();
+        m_dmacCausesReady.store(false, std::memory_order_release);
     }
     m_codeRegions.clear();
     m_path3Masked = false;
@@ -467,14 +473,12 @@ void PS2Memory::setProgressiveScan(bool progressive) noexcept
 void PS2Memory::resetEeTimers() noexcept
 {
     m_eeTimers = {};
+    m_timerBacklog = m_timerLimit = 0u;
+    m_timerRaised = 0u;
 }
 
-uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
+void PS2Memory::advanceIpu(uint64_t eeCycles) noexcept
 {
-    if (eeCycles == 0u)
-    {
-        return 0u;
-    }
     try
     {
         m_ipu.advance(eeCycles);
@@ -483,13 +487,26 @@ uint32_t PS2Memory::advanceEeTimers(uint64_t eeCycles) noexcept
     catch (...)
     {
     }
+}
 
-    constexpr uint32_t kGifStat = 0x10003020u;
-    constexpr uint32_t kGifFqcMask = 0x1F000000u;
-    auto gifStatIt = m_ioRegisters.find(kGifStat);
-    if (gifStatIt != m_ioRegisters.end())
-        gifStatIt->second &= ~kGifFqcMask;
+void PS2Memory::syncEeTimers() noexcept
+{
+    if (m_timerBacklog != 0u)
+        m_timerRaised |= countEeTimers(std::exchange(m_timerBacklog, 0u));
+    m_timerLimit = 0u; // worked out again at the next checkpoint, after whatever the caller changes
+}
 
+uint32_t PS2Memory::takeTimerInterrupts() noexcept
+{
+    syncEeTimers();
+    // The upper bound keeps the backlog short: the line rate can change under it with the video mode.
+    constexpr uint64_t kLongestBacklog = 4096u;
+    m_timerLimit = std::min(kLongestBacklog, cyclesUntilNextEeTimerInterrupt());
+    return std::exchange(m_timerRaised, 0u);
+}
+
+uint32_t PS2Memory::countEeTimers(uint64_t eeCycles) noexcept
+{
     uint32_t interruptMask = 0u;
     for (size_t index = 0; index < m_eeTimers.size(); ++index)
     {
@@ -592,7 +609,7 @@ uint64_t PS2Memory::cyclesUntilNextEeTimerInterrupt() const noexcept
         const uint64_t clockHz = clockSelect == 3u && g_progressiveScan ? kHBlank480pHz : kEeTimerClockHz[clockSelect];
         const uint64_t numerator = eventTicks * kEeClockHz - timer.clockRemainder;
         const uint64_t cycles = (numerator + clockHz - 1u) / clockHz;
-        nearest = std::min(nearest, std::max<uint64_t>(1u, cycles));
+        nearest = std::min(nearest, std::max<uint64_t>(1u, cycles > m_timerBacklog ? cycles - m_timerBacklog : 1u));
     }
     return nearest;
 }
@@ -1231,6 +1248,7 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
     uint32_t timerOffset = 0u;
     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
     {
+        syncEeTimers();
         EeTimer &timer = m_eeTimers[timerIndex];
         switch (timerOffset)
         {
@@ -2427,13 +2445,17 @@ void PS2Memory::queueCompletedDmacCause(uint32_t cause)
 {
     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
     m_completedDmacCauses.push_back(cause);
+    m_dmacCausesReady.store(true, std::memory_order_release);
 }
 
 std::vector<uint32_t> PS2Memory::consumeCompletedDmacCauses()
 {
+    if (!hasCompletedDmacCauses()) // asked after every register write
+        return {};
     std::lock_guard<std::mutex> lock(m_completedDmacMutex);
     std::vector<uint32_t> causes;
     causes.swap(m_completedDmacCauses);
+    m_dmacCausesReady.store(false, std::memory_order_release);
     return causes;
 }
 
@@ -2815,6 +2837,7 @@ uint32_t PS2Memory::readIORegister(uint32_t address)
     uint32_t timerOffset = 0u;
     if (decodeEeTimerRegister(address, timerIndex, timerOffset))
     {
+        syncEeTimers();
         const EeTimer &timer = m_eeTimers[timerIndex];
         switch (timerOffset)
         {

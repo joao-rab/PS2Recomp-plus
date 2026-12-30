@@ -45,6 +45,8 @@ public:
     // Decoded data becomes visible after a hardware-like latency; games re-arm fromIPU expecting the IPU to lag.
     size_t outputBytes() const noexcept { return std::min(m_output.size(), m_releasedBytes); }
     void advance(uint64_t eeCycles);
+    // Nothing decoded is waiting to become visible: advance() would change nothing.
+    bool settled() const noexcept { return m_releaseCycles == 0u && m_releasedBytes >= m_output.size(); }
     // Latency before output becomes visible: games re-arm fromIPU right after starting a command and
     // expect no data yet. Keep it short; movie players busy-wait on the drain.
     static constexpr uint64_t kEeCyclesPerMacroblock = 64u;

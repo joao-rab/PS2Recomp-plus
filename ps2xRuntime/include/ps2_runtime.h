@@ -320,7 +320,10 @@ public:
     // for an address owned by an overlay that is absent or has no entry point there.
     using OverlayResolver = std::function<std::optional<RecompiledFunction>(std::span<const uint8_t> rdram, uint32_t address)>;
     // Configure from a matching game override after loading the ELF and before execution.
-    [[nodiscard]] bool setOverlayResolver(OverlayResolver resolver);
+    // It is asked about every call and return, so give the address ranges [first, end) that can belong to it.
+    using AddressRange = std::pair<uint32_t, uint32_t>;
+    [[nodiscard]] bool setOverlayResolver(OverlayResolver resolver, AddressRange range = {0u, UINT32_MAX},
+                                          AddressRange second = {0u, 0u});
 
     using PadInputFilter = std::function<void(std::span<const uint8_t> rdram, ps2_pad::ReadApi api, int port, int slot,
                                               ps2_pad::Payload payload)>;
@@ -482,6 +485,18 @@ public:
     void setEeSyscallOverride(uint8_t *rdram, uint32_t syscallNumber, uint32_t handler);
     void initializeEeKernelState(uint8_t *rdram);
 
+    // Accesses from PS2_FIRST_SPECIAL_ADDRESS up: the scratchpad at once, then registers or a mirror of RAM.
+    uint8_t LoadUpper8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
+    uint16_t LoadUpper16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
+    uint32_t LoadUpper32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
+    uint64_t LoadUpper64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
+    __m128i LoadUpper128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
+    void StoreUpper8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint8_t value);
+    void StoreUpper16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint16_t value);
+    void StoreUpper32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint32_t value);
+    void StoreUpper64(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, uint64_t value);
+    void StoreUpper128(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr, __m128i value);
+
     uint8_t Load8(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
     uint16_t Load16(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
     uint32_t Load32(uint8_t *rdram, R5900Context *ctx, uint32_t vaddr);
@@ -599,6 +614,7 @@ private:
     std::optional<ps2x::iop::GameIdentity> m_gameIdentity;
     std::string m_gameStorageKey;
     OverlayResolver m_overlayResolver;
+    AddressRange m_overlayRanges[2]{};
     PadInputFilter m_padInputFilter;
     GameMenu m_gameMenu;
     PS2Vfs m_vfs;

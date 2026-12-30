@@ -44,6 +44,8 @@ public:
         return it == m_other.end() ? nullptr : &it->second;
     }
     Entry *find(uint32_t address) { return const_cast<Entry *>(static_cast<const Ps2IoRegisters *>(this)->find(address)); }
+    // The value of a register in the direct range, 0 when it was never written. Marks nothing.
+    uint32_t peek(uint32_t address) const { return (*m_fast)[(address - kBase) >> 2].second; }
     const Entry *end() const { return nullptr; }
     size_t count(uint32_t address) const { return find(address) ? 1u : 0u; }
     void clear()

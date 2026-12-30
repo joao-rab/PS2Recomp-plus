@@ -52,8 +52,14 @@ static inline constexpr bool Ps2IsPhysicalSpecialAddress(uint32_t physAddr)
            (physAddr >= PS2_VU0_CODE_BASE && physAddr < (PS2_VU1_DATA_BASE + PS2_VU1_DATA_SIZE));
 }
 
+// Every special range starts at or above this address, so one comparison settles nearly all accesses.
+static inline constexpr uint32_t PS2_FIRST_SPECIAL_ADDRESS = 0x10000000u;
+
 static inline constexpr bool Ps2IsSpecialAddress(uint32_t addr)
 {
+    if (addr < PS2_FIRST_SPECIAL_ADDRESS)
+        return false;
+
     if (Ps2IsKseg23Address(addr))
         return true;
 

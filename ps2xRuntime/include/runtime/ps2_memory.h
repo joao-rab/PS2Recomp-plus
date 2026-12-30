@@ -327,7 +327,20 @@ public:
     // returned mask uses bits 0..3 for newly raised TIM0..TIM3 interrupts.
     // 480p draws lines twice as fast as interlaced NTSC, and games time waits by counting them.
     static void setProgressiveScan(bool progressive) noexcept;
-    uint32_t advanceEeTimers(uint64_t eeCycles) noexcept;
+    // Called at every checkpoint, so the timers themselves are only brought up to date when one of them can
+    // raise an interrupt or a register is touched.
+    uint32_t advanceEeTimers(uint64_t eeCycles) noexcept
+    {
+        if (eeCycles == 0u)
+            return 0u;
+        if (!m_ipu.settled() || (m_ioRegisters.peek(0x1000B000u) & 0x100u) != 0u)
+            advanceIpu(eeCycles);
+        constexpr uint32_t kGifStat = 0x10003020u, kGifFqcMask = 0x1F000000u;
+        if ((m_ioRegisters.peek(kGifStat) & kGifFqcMask) != 0u)
+            m_ioRegisters[kGifStat] &= ~kGifFqcMask;
+        m_timerBacklog += eeCycles;
+        return m_timerBacklog < m_timerLimit ? 0u : takeTimerInterrupts();
+    }
     [[nodiscard]] uint64_t cyclesUntilNextEeTimerInterrupt() const noexcept;
     void resetEeTimers() noexcept;
 
@@ -363,6 +376,7 @@ public:
     void processVIF1Data(const uint8_t *data, uint32_t sizeBytes);
     void processPendingTransfers();
     std::vector<uint32_t> consumeCompletedDmacCauses();
+    bool hasCompletedDmacCauses() const noexcept { return m_dmacCausesReady.load(std::memory_order_acquire); }
 
     int pollDmaRegisters();
 
@@ -456,6 +470,7 @@ public:
     }
     std::mutex m_completedDmacMutex;
     std::vector<uint32_t> m_completedDmacCauses;
+    std::atomic<bool> m_dmacCausesReady{false}; // whether that is not empty, without the lock
 
     struct CodeRegion
     {
@@ -482,6 +497,13 @@ public:
     };
 
     std::array<EeTimer, 4> m_eeTimers{};
+    uint64_t m_timerBacklog = 0u; // cycles the timers have not counted yet
+    uint64_t m_timerLimit = 0u;   // as long as the backlog is below this, no timer raises an interrupt
+    uint32_t m_timerRaised = 0u;  // interrupts found while catching up elsewhere
+    void advanceIpu(uint64_t eeCycles) noexcept;
+    void syncEeTimers() noexcept;
+    uint32_t takeTimerInterrupts() noexcept;
+    uint32_t countEeTimers(uint64_t eeCycles) noexcept;
     bool tryProcessScratchpadDma(uint32_t channelBase, uint32_t chcr);
     bool tryStartIpuDma(uint32_t channelBase, uint32_t chcr);
     void serviceIpuDma();
