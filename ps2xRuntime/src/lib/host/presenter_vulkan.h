@@ -194,6 +194,7 @@ public:
     }
 
     // SDL thread: takes a copy of what Dear ImGui has just drawn, shown over the pictures from now on.
+    bool uiVisible() { return m_ui.visible(); }
     void updateUi(ImDrawData *data) { m_ui.update(device(), data); }
 
 private:

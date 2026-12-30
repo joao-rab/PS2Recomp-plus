@@ -627,7 +627,6 @@ bool SdlHost::fullscreen() const { return false; }
 bool SdlHost::usePixelPresentation() { return false; }
 uint32_t SdlHost::takeShortcuts() { return 0; }
 bool SdlHost::pump() { return false; }
-void SdlHost::drawSettings(PS2Runtime &) {}
 void SdlHost::present(const uint8_t *, uint32_t, uint32_t) {}
 void SdlHost::drawableSize(uint32_t &width, uint32_t &height) const { width = height = 0; }
 bool SdlHost::readPad(int, uint8_t *, size_t) { return false; }

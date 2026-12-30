@@ -114,6 +114,12 @@ namespace ps2host
         }
 
         // GS worker, on the acquired swapchain image, already in the layout for presenting.
+        bool visible()
+        {
+            std::lock_guard lock(m_mutex);
+            return m_latest != nullptr;
+        }
+
         void draw(Vulkan::Device &device, Vulkan::CommandBuffer &commands)
         {
             std::shared_ptr<Frame> frame;
@@ -189,6 +195,7 @@ namespace ps2host
         bool m_ready = false;
 #else
         bool start(Vulkan::Device &) { return true; }
+        bool visible() { return false; }
         void draw(Vulkan::Device &, Vulkan::CommandBuffer &) {}
 #endif
     };

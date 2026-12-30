@@ -366,7 +366,8 @@ struct GSVulkanBackend::Impl
         auto full = std::move(batch);
         batch.reset();
         const size_t bytes = full->data.size();
-        ++ps2stats::batches;
+        if (ps2stats::enabled())
+            ++ps2stats::batches;
         push(lock, {[this, full]
                     {
                         size_t offset = 0;
@@ -704,8 +705,8 @@ struct GSVulkanBackend::Impl
                     displayPages = {page, displayPages[0]};
             }
 #if defined(PS2X_HAVE_SDL_HOST)
-            else
-                presentAgain(); // the menu over the game still moves
+            else if (presenter && presenter->uiVisible())
+                presentAgain(); // the menu over the game still moves; without it the same picture would go out twice
 #endif
         }
         else
@@ -885,11 +886,14 @@ void GSVulkanBackend::submitGif(std::span<const uint8_t> bytes)
     const size_t completeBytes = bytes.size() & ~size_t(15);
     if (completeBytes == 0)
         return;
-    ++ps2stats::packets;
-    ps2stats::bytes += completeBytes;
-    // Reading the thread's clock is a system call: once in 64 packets is enough for a 2 s report.
-    if (ps2stats::enabled() && (ps2stats::packets.load() & 63u) == 0u)
-        ps2stats::gameCpuNs = ps2stats::threadCpuNs();
+    if (ps2stats::enabled())
+    {
+        ++ps2stats::packets;
+        ps2stats::bytes += completeBytes;
+        // Reading the thread's clock is a system call: once in 64 packets is enough for a 2 s report.
+        if ((ps2stats::packets.load() & 63u) == 0u)
+            ps2stats::gameCpuNs = ps2stats::threadCpuNs();
+    }
     if (ps2stats::gifFast())
     {
         m_impl->gifPacket(bytes.first(completeBytes));
