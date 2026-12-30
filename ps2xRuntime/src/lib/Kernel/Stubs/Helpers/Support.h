@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <string_view>
 
 namespace
 {
@@ -322,6 +323,92 @@ namespace
         }
     }
 
+
+    bool findCdImageFile(const std::filesystem::path &image, std::string_view key, CdFileEntry &entry)
+    {
+        uint64_t totalSectors = 0;
+        if (!tryGetCdImageTotalSectors(totalSectors))
+            return false;
+
+        std::ifstream input(image, std::ios::binary);
+        std::array<uint8_t, kCdSectorSize> sector{};
+        const auto readSector = [&](uint64_t lbn)
+        {
+            return lbn < totalSectors &&
+                   input.seekg(static_cast<std::streamoff>(lbn * kCdSectorSize)) &&
+                   input.read(reinterpret_cast<char *>(sector.data()), sector.size());
+        };
+        const auto readLe32 = [](const uint8_t *bytes)
+        {
+            return uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) |
+                   (uint32_t(bytes[2]) << 16) | (uint32_t(bytes[3]) << 24);
+        };
+
+        uint32_t lbn = 0, bytes = 0;
+        for (uint64_t descriptor = 16; readSector(descriptor); ++descriptor)
+        {
+            if (std::memcmp(sector.data() + 1, "CD001", 5) != 0 || sector[0] == 255)
+                return false;
+            if (sector[0] == 1)
+            {
+                if (sector[128] != 0 || sector[129] != 8 || sector[156] < 34)
+                    return false;
+                lbn = readLe32(sector.data() + 158);
+                bytes = readLe32(sector.data() + 166);
+                break;
+            }
+        }
+
+        while (!key.empty() && bytes != 0)
+        {
+            const size_t slash = key.find('/');
+            const auto component = key.substr(0, slash);
+            const bool directory = slash != std::string_view::npos;
+            const uint32_t extentSectors = sectorsForBytes(bytes);
+            if (uint64_t(lbn) + extentSectors > totalSectors)
+                return false;
+
+            bool found = false;
+            for (uint32_t i = 0; i < extentSectors && !found; ++i)
+            {
+                if (!readSector(uint64_t(lbn) + i))
+                    return false;
+                const size_t limit = std::min<uint64_t>(kCdSectorSize, bytes - uint64_t(i) * kCdSectorSize);
+                for (size_t offset = 0; offset < limit && sector[offset] != 0; offset += sector[offset])
+                {
+                    const uint8_t *record = sector.data() + offset;
+                    const size_t length = record[0];
+                    if (length < 34 || length > limit - offset || record[32] > length - 33)
+                        return false;
+
+                    const std::string name(reinterpret_cast<const char *>(record + 33), record[32]);
+                    if (name == std::string(1, '\0') || name == std::string(1, '\1') ||
+                        ((record[25] & 2u) != 0) != directory || cdPathKey(name) != component)
+                        continue;
+                    // A non-contiguous or interleaved file cannot be represented by one extent.
+                    if (record[26] || record[27] || (record[25] & 0x80u))
+                        return false;
+                    const uint64_t start = uint64_t(readLe32(record + 2)) + record[1];
+                    bytes = readLe32(record + 10);
+                    if (start > UINT32_MAX || start + sectorsForBytes(bytes) > totalSectors)
+                        return false;
+                    lbn = static_cast<uint32_t>(start);
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+                return false;
+            if (!directory)
+            {
+                entry = {{}, bytes, lbn, sectorsForBytes(bytes)};
+                return true;
+            }
+            key.remove_prefix(slash + 1);
+        }
+        return false;
+    }
+
     bool registerCdFile(const std::string &ps2Path, CdFileEntry &entryOut)
     {
         const std::string key = cdPathKey(ps2Path);
@@ -337,6 +424,16 @@ namespace
             entryOut = existing->second;
             g_lastCdError = 0;
             return true;
+        }
+
+        const std::filesystem::path image = getCdImagePath();
+        if (!image.empty())
+        {
+            const bool found = findCdImageFile(image, key, entryOut);
+            g_lastCdError = found ? 0 : -1;
+            if (found)
+                g_cdFilesByKey.emplace(key, entryOut);
+            return found;
         }
 
         const std::filesystem::path root = getCdRootPath();
@@ -437,7 +534,7 @@ namespace
         for (const auto &[key, entry] : g_cdFilesByKey)
         {
             const uint32_t endLbn = entry.baseLbn + entry.sectors;
-            if (lbn < entry.baseLbn || lbn >= endLbn)
+            if (entry.hostPath.empty() || lbn < entry.baseLbn || lbn >= endLbn)
             {
                 continue;
             }

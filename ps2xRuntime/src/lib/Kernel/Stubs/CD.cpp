@@ -230,6 +230,9 @@ namespace ps2_stubs
         {
             for (const auto &[key, file] : g_cdFilesByKey)
             {
+                // ISO extents are derived from the mounted image and can be looked up again.
+                if (file.hostPath.empty())
+                    continue;
                 const auto relative = std::filesystem::weakly_canonical(file.hostPath).lexically_relative(root);
                 if (!inRoot(relative))
                     throw std::runtime_error("CD path is outside the mounted directory");
