@@ -36,4 +36,9 @@ namespace ps2host
     bool menuChoice(const char *label, const char *help, int &value, std::initializer_list<std::pair<int, const char *>> options);
     bool menuFaceButtons(const char *label, const char *help, int &face); // triangle, circle, cross, square
     bool menuButton(const char *label);
+
+    // What the menu's Help window says about a game's project, and where its source and bug reports are.
+    // The text is English and is translated by the menu. Without a call the window shows the runtime's own.
+#define PS2X_MENU_ABOUT 1
+    void menuAbout(const char *text, const char *repository);
 }

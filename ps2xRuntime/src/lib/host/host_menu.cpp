@@ -858,6 +858,9 @@ namespace ps2host
             ImGui::End();
         }
 
+        const char *g_about = "A short text about the project goes here.";
+        const char *g_repository = PS2X_REPOSITORY;
+
         void helpWindow()
         {
             const ImVec2 screen = ImGui::GetIO().DisplaySize;
@@ -875,7 +878,7 @@ namespace ps2host
                 Font f(g_body);
                 ImGui::PushStyleColor(ImGuiCol_Text, kWeak);
                 ImGui::PushTextWrapPos(0.0f);
-                ImGui::TextUnformatted(tr("A short text about the project goes here."));
+                ImGui::TextUnformatted(tr(g_about));
                 ImGui::PopTextWrapPos();
                 ImGui::PopStyleColor();
             }
@@ -888,7 +891,7 @@ namespace ps2host
                 ImDrawList *d = ImGui::GetWindowDrawList();
                 d->AddRectFilled(at, ImVec2(at.x + width, at.y + 44.0f * S), kCard, 10.0f * S);
                 d->AddRect(at, ImVec2(at.x + width, at.y + 44.0f * S), kEdge, 10.0f * S);
-                d->AddText(ImVec2(at.x + 16.0f * S, at.y + (44.0f * S - ImGui::GetTextLineHeight()) * 0.5f), kAccent, PS2X_REPOSITORY);
+                d->AddText(ImVec2(at.x + 16.0f * S, at.y + (44.0f * S - ImGui::GetTextLineHeight()) * 0.5f), kAccent, g_repository);
             }
             const ImVec2 pads = ImGui::GetStyle().WindowPadding;
             ImGui::SetCursorPos(ImVec2(size.x - 130.0f * S - pads.x, size.y - 38.0f * S - pads.y));
@@ -1243,6 +1246,11 @@ namespace ps2host
 
 // The rows a game profile draws in its own tab (host_overlay.h).
 void ps2host::menuSection(const char *title) { section(title); }
+void ps2host::menuAbout(const char *text, const char *repository)
+{
+    g_about = text;
+    g_repository = repository;
+}
 bool ps2host::menuToggle(const char *label, const char *help, bool &on) { return toggle(label, help, on); }
 bool ps2host::menuChoice(const char *label, const char *help, int &value, std::initializer_list<std::pair<int, const char *>> options)
 {
