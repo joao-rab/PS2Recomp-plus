@@ -41,6 +41,12 @@ public:
     void submit(GifPathId pathId, const uint8_t *data, uint32_t sizeBytes, bool path2DirectHl = false);
 
     void drain();
+    // A packet that would be alone in the queue needs no copy.
+    void processNow(const uint8_t *data, uint32_t sizeBytes)
+    {
+        if (m_processFn)
+            m_processFn(data, sizeBytes);
+    }
     void state(ps2x::StateArchive &a) { a(m_queue); }
     bool empty() const { return m_queue.empty(); }
 

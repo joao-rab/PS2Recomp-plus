@@ -1,4 +1,5 @@
 #include "host/host_menu.h"
+#include "ps2_cpu_stats.h"
 #include "host/host_overlay.h"
 #include "runtime/ps2_cheats.h"
 #include "host/host_shortcuts.h"
@@ -3011,6 +3012,7 @@ void PS2Runtime::run()
     std::thread gameThread([&]()
                            {
         ThreadNaming::SetCurrentThreadName("GameThread");
+        ps2stats::startProfiler();
         try
         {
             m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);

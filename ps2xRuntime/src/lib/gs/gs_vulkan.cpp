@@ -15,6 +15,7 @@
 #include "thread_id.hpp"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "../host_clock.h"
+#include "../ps2_cpu_stats.h"
 
 #if defined(PS2X_HAVE_SDL_HOST)
 #include "../host/presenter_vulkan.h"
@@ -43,6 +44,7 @@ namespace
     constexpr size_t kQueueBytes = 32u * 1024u * 1024u;
     constexpr unsigned kQueuedFrames = 6u;
     constexpr size_t kQueuedCommands = 8192u;
+    constexpr size_t kBatchBytes = 64u * 1024u; // GIF packets gathered before the renderer is woken
     constexpr uint32_t kNoPage = 0xFFFFu;
     constexpr uint64_t kInterlacedTiming = 0x0000000740814504ull;
     constexpr uint64_t kProgressiveTiming = 0x0000000740810504ull;
@@ -95,6 +97,22 @@ namespace
         {
             copied = other = false;
             uMax = vMax = 0u;
+        }
+
+        // True when every loop of a tag but the last can be skipped: no register addressed freely (A+D) and no
+        // texel coordinates (they add up in uMax and vMax), and no context draws to the displayed page, so the
+        // vertices count for nothing. What is left is state, of which the last value stays.
+        bool onlyLastLoop(uint64_t registers, uint32_t count) const
+        {
+            if (frame[0] == displayPage || frame[1] == displayPage)
+                return false;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const uint32_t address = (registers >> (4u * i)) & 0xFu;
+                if (address == 0xEu || address == 0x3u)
+                    return false;
+            }
+            return true;
         }
 
         void reg(uint8_t addr, uint64_t value)
@@ -191,6 +209,14 @@ struct GSVulkanBackend::Impl
     size_t queuedBytes = 0;
     unsigned queuedFrames = 0;
     bool stopping = false;
+    // GIF packets not yet queued, back to back, and the buffers to gather the next ones in. Under queueMutex.
+    struct GifBatch
+    {
+        std::vector<uint8_t> data;
+        std::vector<uint32_t> sizes;
+    };
+    std::shared_ptr<GifBatch> batch;
+    std::vector<std::shared_ptr<GifBatch>> spareBatches;
     std::exception_ptr failure;
     std::thread worker;
 
@@ -310,6 +336,57 @@ struct GSVulkanBackend::Impl
     void enqueue(Work work)
     {
         std::unique_lock lock(queueMutex);
+        flushBatch(lock); // packets sent before this command run before it
+        push(lock, std::move(work));
+    }
+
+    void gifPacket(std::span<const uint8_t> bytes)
+    {
+        std::unique_lock lock(queueMutex);
+        if (!batch)
+        {
+            if (spareBatches.empty())
+                batch = std::make_shared<GifBatch>();
+            else
+            {
+                batch = std::move(spareBatches.back());
+                spareBatches.pop_back();
+            }
+        }
+        batch->data.insert(batch->data.end(), bytes.begin(), bytes.end());
+        batch->sizes.push_back(static_cast<uint32_t>(bytes.size()));
+        if (batch->data.size() >= kBatchBytes)
+            flushBatch(lock);
+    }
+
+    void flushBatch(std::unique_lock<std::mutex> &lock)
+    {
+        if (!batch || batch->sizes.empty())
+            return;
+        auto full = std::move(batch);
+        batch.reset();
+        const size_t bytes = full->data.size();
+        ++ps2stats::batches;
+        push(lock, {[this, full]
+                    {
+                        size_t offset = 0;
+                        for (const uint32_t size : full->sizes)
+                        {
+                            gif(std::span<const uint8_t>(full->data).subspan(offset, size));
+                            offset += size;
+                        }
+                        full->data.clear();
+                        full->sizes.clear();
+                        std::lock_guard spare(queueMutex);
+                        if (spareBatches.size() < 8u)
+                            spareBatches.push_back(full);
+                    }, bytes});
+    }
+
+    // lock holds queueMutex, and holds it again on return.
+    void push(std::unique_lock<std::mutex> &lock, Work work)
+    {
+        ps2stats::Timer waited{ps2stats::waitNs};
         queueSpace.wait(lock, [&]
                         {
                             return stopping || failure ||
@@ -328,6 +405,7 @@ struct GSVulkanBackend::Impl
         queuedFrames += frame ? 1u : 0u;
         lock.unlock();
         workAvailable.notify_one();
+        lock.lock();
     }
 
     template <typename Fn>
@@ -538,13 +616,17 @@ struct GSVulkanBackend::Impl
         }
     }
 
-    void gif(const std::vector<uint8_t> &data)
+    void gif(std::span<const uint8_t> data)
     {
         gs.get_gif_path(0) = {};
         if (policy == GSScanoutPolicy::PreferDisplayBlitSource)
         {
             blit.begin();
-            gs_gif::visitRegisters(data, [this](uint8_t address, uint64_t value) { blit.reg(address, value); });
+            if (ps2stats::gifFast())
+                gs_gif::visitRegisters(data, [this](uint8_t address, uint64_t value) { blit.reg(address, value); },
+                                       [this](uint64_t registers, uint32_t count) { return blit.onlyLastLoop(registers, count); });
+            else
+                gs_gif::visitRegisters(data, [this](uint8_t address, uint64_t value) { blit.reg(address, value); });
         }
         // A raw transfer setup supersedes any partially consumed readback qword.
         if (!fifoTail.empty())
@@ -803,7 +885,18 @@ void GSVulkanBackend::submitGif(std::span<const uint8_t> bytes)
     const size_t completeBytes = bytes.size() & ~size_t(15);
     if (completeBytes == 0)
         return;
+    ++ps2stats::packets;
+    ps2stats::bytes += completeBytes;
+    // Reading the thread's clock is a system call: once in 64 packets is enough for a 2 s report.
+    if (ps2stats::enabled() && (ps2stats::packets.load() & 63u) == 0u)
+        ps2stats::gameCpuNs = ps2stats::threadCpuNs();
+    if (ps2stats::gifFast())
+    {
+        m_impl->gifPacket(bytes.first(completeBytes));
+        return;
+    }
     auto *impl = m_impl.get();
+    ++ps2stats::batches;
     m_impl->enqueue({[impl, packet = std::vector<uint8_t>(bytes.begin(), bytes.begin() + completeBytes)]
                     { impl->gif(packet); }, completeBytes});
 }
@@ -826,7 +919,7 @@ void GSVulkanBackend::writeRegister(uint8_t address, uint64_t value)
 void GSVulkanBackend::queueVBlank(const GSPresentationRequest &request)
 {
     auto *impl = m_impl.get();
-    m_impl->enqueue({[impl, request] { impl->present(request); }, 0u, true});
+    m_impl->enqueue({[impl, request] { impl->present(request); ps2stats::frame(); }, 0u, true});
 }
 
 void GSVulkanBackend::finish()

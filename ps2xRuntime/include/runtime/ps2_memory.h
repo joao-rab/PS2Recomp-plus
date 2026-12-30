@@ -7,6 +7,7 @@
 #include <functional>
 #include <vector>
 #include <unordered_map>
+#include "ps2_io_registers.h"
 #include <atomic>
 #include <iostream>
 #include <mutex>
@@ -395,7 +396,7 @@ public:
     std::atomic<uint64_t> m_vu0CodeGeneration{0};
     std::atomic<uint64_t> m_vu1CodeGeneration{0};
     // I/O registers
-    std::unordered_map<uint32_t, uint32_t> m_ioRegisters;
+    Ps2IoRegisters m_ioRegisters;
 
     // Registers
     GSRegisters gs_regs;
@@ -441,6 +442,18 @@ public:
     std::vector<PendingTransfer> m_pendingGifTransfers;
     std::vector<PendingTransfer> m_pendingVif0Transfers;
     std::vector<PendingTransfer> m_pendingVif1Transfers;
+    // buffers of finished DMA chains, kept so the next ones need not allocate and grow again
+    std::vector<std::vector<uint8_t>> m_chainPool;
+    void recycleChains(std::vector<PendingTransfer> &done)
+    {
+        for (auto &transfer : done)
+            if (transfer.chainData.capacity() != 0u && m_chainPool.size() < 16u)
+            {
+                transfer.chainData.clear();
+                m_chainPool.push_back(std::move(transfer.chainData));
+            }
+        done.clear();
+    }
     std::mutex m_completedDmacMutex;
     std::vector<uint32_t> m_completedDmacCauses;
 

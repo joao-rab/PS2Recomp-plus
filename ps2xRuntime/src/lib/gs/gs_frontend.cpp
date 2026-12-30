@@ -1,3 +1,4 @@
+#include "../ps2_cpu_stats.h"
 #include "ps2x/iop/state_archive.h"
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_trace.h"
@@ -895,8 +896,13 @@ void GS::processGIFPacket(const uint8_t *data, uint32_t sizeBytes)
     {
         const std::span<const uint8_t> packet(data, sizeBytes);
         m_vulkan->submitGif(packet);
-        gs_gif::visitRegisters(packet, [this](uint8_t reg, uint64_t value)
-                              { if (isEeVisibleRegister(reg)) writeRegisterUnlocked(reg, value); });
+        const auto mirror = [this](uint8_t reg, uint64_t value)
+        { if (isEeVisibleRegister(reg)) writeRegisterUnlocked(reg, value); };
+        // All of those have addresses that only A+D reaches.
+        if (ps2stats::gifFast())
+            gs_gif::visitAddressed(packet, mirror);
+        else
+            gs_gif::visitRegisters(packet, mirror);
         return;
     }
 

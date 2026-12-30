@@ -1505,6 +1505,23 @@ struct VuJitAccess
 
 struct VU1Interpreter::JitCache : VuJitAccess::Cache {};
 
+// The snapshot of VU data memory taken before every microprogram (16 KB, thousands of times a frame).
+// The JIT only runs with AVX2; the library's memcpy is much slower at this.
+__attribute__((target("avx2"))) static void copyVuData(uint8_t *to, const uint8_t *from, uint32_t size)
+{
+    for (uint32_t at = 0; at < size; at += 128u)
+    {
+        const __m256i a = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(from + at));
+        const __m256i b = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(from + at + 32u));
+        const __m256i c = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(from + at + 64u));
+        const __m256i d = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(from + at + 96u));
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(to + at), a);
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(to + at + 32u), b);
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(to + at + 64u), c);
+        _mm256_storeu_si256(reinterpret_cast<__m256i *>(to + at + 96u), d);
+    }
+}
+
 bool VuJitAccess::run(VU &vu, uint8_t *code, uint32_t codeSize, uint8_t *data, uint32_t dataSize,
                       GS &gs, PS2Memory *memory, uint32_t maxCycles)
 {
@@ -1539,7 +1556,7 @@ bool VuJitAccess::run(VU &vu, uint8_t *code, uint32_t codeSize, uint8_t *data, u
     // A late unsupported indirect target or exhausted budget can have earlier blocks already committed.
     // Retry the original invocation in the interpreter, with no externally submitted GIF packets.
     const VU1State entry = vu.m_state;
-    std::memcpy(cache.savedData.data(), data, dataSize);
+    copyVuData(cache.savedData.data(), data, dataSize);
     bool finished = false;
     try
     {

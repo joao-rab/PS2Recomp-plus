@@ -1,3 +1,4 @@
+#include "ps2_cpu_stats.h"
 #include "ps2x/iop/state_archive.h"
 #include "runtime/ps2_memory.h"
 #include "runtime/ps2_address.h"
@@ -13,12 +14,16 @@
 
 namespace
 {
-    inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
+    // out of line, so that the check itself is small enough to be inlined
+    [[noreturn, gnu::noinline, gnu::cold]] void outOfRange(const char *op, uint32_t address)
+    {
+        throw std::runtime_error(std::string(op) + " out-of-bounds at address: 0x" + std::to_string(address));
+    }
+
+    [[gnu::always_inline]] inline void inRange(uint32_t offset, size_t bytes, size_t regionSize, const char *op, uint32_t address)
     {
         if (static_cast<uint64_t>(offset) + static_cast<uint64_t>(bytes) > static_cast<uint64_t>(regionSize))
-        {
-            throw std::runtime_error(std::string(op) + " out-of-bounds at address: 0x" + std::to_string(address));
-        }
+            outOfRange(op, address);
     }
 
     template <typename T>
@@ -637,6 +642,9 @@ const uint8_t *PS2Memory::mapVuMemory(uint32_t physAddr, uint32_t size, uint32_t
 
 uint32_t PS2Memory::translateAddress(uint32_t virtualAddress)
 {
+    if (virtualAddress < PS2_RAM_SIZE) // the usual case: main RAM by its physical address
+        return virtualAddress;
+
     if (isScratchpad(virtualAddress))
     {
         return ps2ScratchpadOffset(virtualAddress);
@@ -1442,6 +1450,11 @@ bool PS2Memory::writeIORegister(uint32_t address, uint32_t value)
                     // list can hold several thousand tags.
                     const int kMaxChainTags = 1 << 20;
                     std::vector<uint8_t> chainBuf;
+                    if (!m_chainPool.empty())
+                    {
+                        chainBuf = std::move(m_chainPool.back());
+                        m_chainPool.pop_back();
+                    }
 
                     auto appendData = [&](uint32_t srcAddr, uint32_t qwCount)
                     {
@@ -2246,7 +2259,7 @@ void PS2Memory::processPendingTransfers()
             }
         }
     }
-    m_pendingGifTransfers.clear();
+    recycleChains(m_pendingGifTransfers);
 
     const bool hadVif0 = !m_pendingVif0Transfers.empty();
     for (auto &p : m_pendingVif0Transfers)
@@ -2304,7 +2317,7 @@ void PS2Memory::processPendingTransfers()
             }
         }
     }
-    m_pendingVif0Transfers.clear();
+    recycleChains(m_pendingVif0Transfers);
 
     const bool hadVif1 = !m_pendingVif1Transfers.empty();
     for (auto &p : m_pendingVif1Transfers)
@@ -2362,7 +2375,7 @@ void PS2Memory::processPendingTransfers()
             }
         }
     }
-    m_pendingVif1Transfers.clear();
+    recycleChains(m_pendingVif1Transfers);
 
     if (m_gifArbiter)
         m_gifArbiter->drain();
@@ -2461,6 +2474,13 @@ void PS2Memory::submitGifPacket(GifPathId pathId, const uint8_t *data, uint32_t 
             return;
         }
         flushMaskedPath3Packets(false);
+    }
+
+    ps2stats::Timer timed{ps2stats::gifNs};
+    if (m_gifArbiter && drainImmediately && ps2stats::gifFast() && m_gifArbiter->empty())
+    {
+        m_gifArbiter->processNow(data, sizeBytes);
+        return;
     }
 
     if (m_gifArbiter)
