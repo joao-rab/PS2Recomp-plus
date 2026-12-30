@@ -25,7 +25,7 @@
 #define PS2X_VERSION "vX.Y"
 #endif
 #ifndef PS2X_REPOSITORY
-#define PS2X_REPOSITORY "https://github.com/joao-rab/<repository>"
+#define PS2X_REPOSITORY "https://github.com/joao-rab/PS2Recomp-plus"
 #endif
 
 namespace ps2host
