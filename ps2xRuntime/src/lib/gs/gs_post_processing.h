@@ -33,7 +33,8 @@ namespace
                 return fallback(source, mode);
 
             // This image can outlive the current vblank when the display uses a cached blit.
-            auto result = target(device, width, height, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+            auto result = target(device, width, height, VK_FORMAT_R8G8B8A8_UNORM,
+                                 VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
             if (!result)
                 return fallback(source, mode);
 

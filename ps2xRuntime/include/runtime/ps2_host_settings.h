@@ -18,6 +18,8 @@ namespace ps2host
         AntiAliasing antiAliasing = AntiAliasing::Off;
         bool sharp = false;
         bool noWait = false; // Set while fast forwarding, never saved.
+        bool fsr = false; // FSR 1 when the window is larger than the picture; only with the Vulkan window.
+        int fsrSharpness = 90; // Percent of RCAS's strongest sharpening.
 
         bool operator==(const Presentation &) const = default;
     };

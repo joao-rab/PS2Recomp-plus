@@ -159,6 +159,8 @@ namespace
         flag("remember_position", settings.rememberPosition);
         flag("fullscreen", settings.fullscreen);
         flag("sharp", settings.present.sharp);
+        flag("fsr", settings.present.fsr);
+        number("fsr_sharpness", settings.present.fsrSharpness, 0, 100);
         flag("show_fps", settings.showFps);
         number("scale", settings.scale, 1, 4);
         if (settings.scale == 3 && error.empty())
@@ -325,7 +327,8 @@ bool ps2host::save(const Settings &s, const fs::path &path, std::string &error)
             << "aspect = \"" << aspect[static_cast<unsigned>(s.present.aspect)] << "\"\n"
             << "vsync = \"" << sync[static_cast<unsigned>(s.present.sync)] << "\"\n"
             << "anti_aliasing = \"" << aa[static_cast<unsigned>(s.present.antiAliasing)] << "\"\n"
-            << "sharp = " << s.present.sharp << "\nshow_fps = " << s.showFps << '\n'
+            << "sharp = " << s.present.sharp << "\nfsr = " << s.present.fsr
+            << "\nfsr_sharpness = " << s.present.fsrSharpness << "\nshow_fps = " << s.showFps << '\n'
             << "scale = " << s.scale << "\ntexture_filter = " << s.textureFilter << '\n'
             << "speed = " << s.speed << "\nfast_speed = " << s.fastSpeed << '\n'
             << "volume = " << s.volume << "\nmute = " << s.mute << '\n'

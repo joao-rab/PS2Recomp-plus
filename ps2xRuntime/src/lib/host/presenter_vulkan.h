@@ -3,6 +3,7 @@
 #include "host_overlay.h"
 #include "../host_clock.h"
 #include "ui_vulkan.h"
+#include "fsr_vulkan.h"
 #include "wsi.hpp"
 #include "render_pass.hpp"
 #include "runtime/ps2_host_settings.h"
@@ -159,11 +160,19 @@ public:
 
         const auto width = static_cast<int32_t>(target.get_width());
         const auto height = static_cast<int32_t>(target.get_height());
-        const auto sourceWidth = static_cast<int32_t>(source.get_width());
-        const auto sourceHeight = static_cast<int32_t>(source.get_height());
+        auto sourceWidth = static_cast<int32_t>(source.get_width());
+        auto sourceHeight = static_cast<int32_t>(source.get_height());
         const auto fit = ps2host::fit(float(width), float(height), float(sourceWidth), float(sourceHeight), options.aspect);
         const int32_t w = std::clamp(static_cast<int32_t>(fit.width), 1, width);
         const int32_t h = std::clamp(static_cast<int32_t>(fit.height), 1, height);
+        const Vulkan::Image *picture = &source;
+        if (options.fsr)
+            if (const auto *scaled = m_fsr.apply(device(), source, uint32_t(w), uint32_t(h), options.fsrSharpness))
+            {
+                picture = scaled;
+                sourceWidth = w;
+                sourceHeight = h;
+            }
         constexpr auto transfer = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
         constexpr auto write = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         constexpr auto destination = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -174,12 +183,12 @@ public:
         VkClearValue black{};
         black.color.float32[3] = 1.0f;
         commands->clear_image(target, black);
-        if (device().image_format_is_supported(source.get_format(), VK_FORMAT_FEATURE_BLIT_SRC_BIT))
+        if (device().image_format_is_supported(picture->get_format(), VK_FORMAT_FEATURE_BLIT_SRC_BIT))
         {
             commands->barrier(transfer, write, transfer, write);
             const VkFilter filter = !options.sharp && device().image_format_is_supported(
-                source.get_format(), VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
-            commands->blit_image(target, source, {(width - w) / 2, (height - h) / 2, 0}, {w, h, 1},
+                picture->get_format(), VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+            commands->blit_image(target, *picture, {(width - w) / 2, (height - h) / 2, 0}, {w, h, 1},
                                  {}, {sourceWidth, sourceHeight, 1}, 0, 0, 0, 0, 1, filter);
         }
         commands->image_barrier(target, destination, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, transfer, write,
@@ -207,6 +216,7 @@ private:
     Platform m_platform;
     Vulkan::WSI m_wsi;
     ps2host::UiVulkan m_ui; // released before the device
+    ps2host::FsrVulkan m_fsr;
     ps2host::Sync m_sync = ps2host::Sync::Fifo;
     bool m_noWait = false;
 };

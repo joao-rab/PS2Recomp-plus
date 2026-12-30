@@ -459,6 +459,10 @@ namespace ps2host
         void systemTab()
         {
             Settings &s = g_runtime->hostSettings();
+            if (toggle("FSR 1", "Sharpens the picture with AMD FidelityFX Super Resolution 1. When the window is larger than the picture, such as 4K, FSR also enlarges it. With Vulkan.", s.present.fsr))
+                apply();
+            if (s.present.fsr && slider("FSR 1 sharpness", "How strong the sharpening of FSR 1 is.", s.present.fsrSharpness, 0, 100, 5, "%d%%"))
+                apply();
             section("System");
             if (slider("Game speed", "How fast the game runs. 100% is the console's speed.", s.speed, 100, 800, 25, "%d%%")) apply();
             if (slider("Fast forward speed", "How fast fast forward goes, against normal speed. What your PC can't reach, it doesn't.", s.fastSpeed, 100, 800, 25, "%d%%"))
