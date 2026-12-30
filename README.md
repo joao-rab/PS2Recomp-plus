@@ -1,9 +1,46 @@
-## PS2Recomp: PlayStation 2 Static Recompiler (Experimental)
+## PS2Recomp Plus
 
-[![Discord](https://img.shields.io/badge/Discord-Join%20Server-5865F2?logo=discord&logoColor=white)](https://discord.gg/JQ8mawxUEf)
+A fork of [ran-j/PS2Recomp](https://github.com/ran-j/PS2Recomp), an experimental static recompiler for PlayStation 2 games. It adds a player-facing runtime (hardware rendering, menu, save states) and accuracy fixes on top of upstream commit `d21b8ac`.
 
-Also check our [WIKI](https://github.com/ran-j/PS2Recomp/wiki)
+> **Experimental.** A game that builds may still not be playable.
 
+### What's new in this fork
+
+**Graphics**
+* Vulkan renderer (paraLLEl-GS) with 1x, 2x and 4x internal resolution; the CPU renderer is still available.
+* FXAA and SMAA, picture shape, smooth or pixel filtering, and VSync options.
+* PNG texture dumping and replacement, using PCSX2 file names.
+
+**Playing**
+* Pause menu with keyboard and controller navigation, in seven languages.
+* Save states in ten slots, compressed, with optional backup.
+* Memory cards in PCSX2 `.ps2` format.
+* PCSX2 `.pnach` cheats, switched on and off in the menu.
+* Fast forward with pitch-preserving audio, and rebindable keys, buttons and shortcuts.
+* SDL3 window and controller support.
+
+**Performance**
+* AVX2 recompiler for VU microprograms, with interpreter fallback.
+* Less work when unpacking VIF data, skipping clean VU pipelines and handling replacement textures.
+
+**Setup (Windows)**
+* Give it an `.iso` and an empty folder: it analyzes, recompiles and compiles the game, with a log for each step. See [setup/GUIDE.md](setup/GUIDE.md).
+
+**For developers**
+* Per-game profiles: overlay resolution, input filter, scanout policy, draw filter, texture provider and an extra menu tab.
+* Headless runs with scripted input, GS capture and replay, and CSV profiling.
+
+### Fixes
+
+* **CPU:** VU0 macro-mode memory instructions, FPU `CVT.W.S` truncation and saturation, VU addition and branch sequencing, recursive calls across checkpoints.
+* **Kernel and IOP:** unlimited semaphores, vblank and CD read callbacks, EE-to-IOP SIF commands, IOP clock accounting.
+* **Audio:** better SPU2 interpolation, and a fix for crackling in streamed audio.
+* **Graphics and video:** CPU renderer coverage, depth and scanout; DMA to scratchpad and IPU resume; 480p and video timing.
+* **Memory cards:** directory listing counts and continuation.
+
+The sections below come from the original project. Its [wiki](https://github.com/ran-j/PS2Recomp/wiki) and [Discord](https://discord.gg/JQ8mawxUEf) cover upstream.
+
+---
 
 This project statically recompiles PS2 ELF binaries into C++ and provides a runtime to execute the generated code.
 
@@ -53,8 +90,8 @@ The translated code is very literal, with each MIPS instruction mapping to a C++
 ### Build
 
 ```bash
-git clone --recurse-submodules https://github.com/ran-j/PS2Recomp.git
-cd PS2Recomp
+git clone --recurse-submodules https://github.com/joao-rab/PS2Recomp-plus.git
+cd PS2Recomp-plus
 
 cmake -S . -B out/build
 cmake --build out/build --config Debug
