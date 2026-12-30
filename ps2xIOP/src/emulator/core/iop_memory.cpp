@@ -45,11 +45,6 @@ namespace ps2x::iop::detail
         m_spu2.reset();
     }
 
-    uint32_t IopMemory::physicalAddress(uint32_t address) noexcept
-    {
-        return address & 0x1FFFFFFFu;
-    }
-
     uint8_t IopMemory::read8Slow(uint32_t address) const
     {
         const uint32_t phys = physicalAddress(address);

@@ -145,7 +145,7 @@ namespace ps2x::iop::detail
         bool attachMemoryCard(size_t port, const std::string &path);
         [[nodiscard]] std::span<const uint8_t> ram() const noexcept { return m_ram; }
 
-        [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept;
+        [[nodiscard]] static uint32_t physicalAddress(uint32_t address) noexcept { return address & 0x1FFFFFFFu; }
 
         void state(StateArchive &a)
         {

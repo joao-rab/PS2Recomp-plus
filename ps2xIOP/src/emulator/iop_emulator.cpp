@@ -431,7 +431,8 @@ namespace ps2x::iop::detail
 
             // Import stubs are 'jr ra' followed by the ordinal; skip the registry for every other instruction.
             constexpr uint32_t kJrRa = 0x03E00008u;
-            if (memory.read32(cpu.pc) == kJrRa)
+            const uint32_t instruction = memory.read32(cpu.pc);
+            if (instruction == kJrRa)
             {
                 if (const auto import = imports.decode(cpu.pc))
                 {
@@ -446,7 +447,7 @@ namespace ps2x::iop::detail
                 }
             }
 
-            const bool running = cpuCore.executeInstruction(cpu);
+            const bool running = cpuCore.executeInstruction(cpu, instruction);
             schedulePendingDma();
             ++totalInstructions;
             ++totalCycles;
