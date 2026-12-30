@@ -133,6 +133,11 @@ struct VuUnit
 {
     Fn::type fn = nullptr;
     std::vector<std::pair<uint32_t, std::vector<uint8_t>>> ranges; // code it was made from
+    // Runs that ended properly, for a program entered here. A program that has proved itself runs without the
+    // copy of its state and data that lets the interpreter start over.
+    static constexpr uint32_t kProven = 32u;
+    uint32_t goodRuns = 0;
+    bool unreliable = false;
     bool matches(const uint8_t *code, uint32_t codeSize) const
     {
         for (const auto &[offset, bytes] : ranges)
@@ -1151,6 +1156,7 @@ struct VuJitAccess
             Label hasBudget;
             sub(cx32(offsetof(JitCtx, budget)), t);
             jns(hasBudget, T_NEAR);
+            mov(st32(offsetof(VU1State, pc)), n->pc);
             epilogue(ExitBudget);
             L(hasBudget);
             cacheClear();
@@ -1359,6 +1365,8 @@ struct VuJitAccess
         JitCtx ctx{};
         GifBatch gif;
         std::array<uint8_t, PS2_VU1_DATA_SIZE> savedData{};
+        VU1State savedState{};
+        uint64_t builds = 0;
 
         ~Cache() { clear(); }
 
@@ -1380,6 +1388,7 @@ struct VuJitAccess
         VuUnit *build(VU &vu, const uint8_t *bytes, uint32_t pc)
         {
             static const bool log = std::getenv("PS2X_VUJIT_LOG") != nullptr;
+            ++builds;
             if (arenas.empty() || arenaUsed + kUnitMaxSize > kArenaSize)
             {
                 if (arenas.size() == kArenaLimit)
@@ -1553,16 +1562,34 @@ bool VuJitAccess::run(VU &vu, uint8_t *code, uint32_t codeSize, uint8_t *data, u
     ctx.budget = static_cast<int32_t>(maxCycles);
     cache.gif.reset();
 
+    VuUnit *first = nullptr;
+    try
+    {
+        first = cache.find(vu, code, codeSize, dataSize, memory, vu.m_state.pc);
+    }
+    catch (const std::bad_alloc &)
+    {
+        // Cache allocation occurs outside generated code.
+    }
+    if (!first || !first->fn)
+        return false; // nothing has run yet
+
     // A late unsupported indirect target or exhausted budget can have earlier blocks already committed.
-    // Retry the original invocation in the interpreter, with no externally submitted GIF packets.
-    const VU1State entry = vu.m_state;
-    copyVuData(cache.savedData.data(), data, dataSize);
+    // Retry the original invocation in the interpreter, with no externally submitted GIF packets. The copies this
+    // takes cost more than most programs, so one that always ends properly soon goes without: should it fail after
+    // all, it goes on from the last whole block and is guarded from then on.
+    const bool guarded = first->unreliable || first->goodRuns < VuUnit::kProven;
+    if (guarded)
+    {
+        cache.savedState = vu.m_state;
+        copyVuData(cache.savedData.data(), data, dataSize);
+    }
+    const uint64_t builds = cache.builds; // building can clear the cache, and first with it
     bool finished = false;
     try
     {
-        while (ctx.budget > 0)
+        for (VuUnit *unit = first; ctx.budget > 0; unit = cache.find(vu, code, codeSize, dataSize, memory, vu.m_state.pc))
         {
-            VuUnit *unit = cache.find(vu, code, codeSize, dataSize, memory, vu.m_state.pc);
             if (!unit || !unit->fn)
                 break;
 
@@ -1585,15 +1612,23 @@ bool VuJitAccess::run(VU &vu, uint8_t *code, uint32_t codeSize, uint8_t *data, u
         // Cache allocation occurs outside generated code.
     }
 
-    if (!finished)
+    if (cache.builds == builds)
     {
-        vu.m_state = entry;
+        if (!finished)
+            first->unreliable = true;
+        else if (first->goodRuns < VuUnit::kProven)
+            ++first->goodRuns;
+    }
+    if (!finished && guarded)
+    {
+        vu.m_state = cache.savedState;
         std::memcpy(data, cache.savedData.data(), dataSize);
         vu.resetScheduler();
         return false;
     }
 
-    vu.m_cycle += maxCycles - static_cast<uint32_t>(ctx.budget);
+    const uint32_t left = static_cast<uint32_t>(std::max<int32_t>(ctx.budget, 0));
+    vu.m_cycle += maxCycles - left;
     vu.m_state.cycles = vu.m_cycle;
 
     size_t offset = 0;
@@ -1605,6 +1640,11 @@ bool VuJitAccess::run(VU &vu, uint8_t *code, uint32_t codeSize, uint8_t *data, u
         else
             gs.processGIFPacket(packet, packetSize);
         offset += packetSize;
+    }
+    if (!finished && ctx.exitKind != ExitEnd && left != 0u)
+    {
+        vu.resetScheduler();
+        vu.run(code, codeSize, data, dataSize, gs, memory, left);
     }
     return true;
 }

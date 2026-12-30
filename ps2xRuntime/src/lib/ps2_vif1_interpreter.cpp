@@ -573,9 +573,13 @@ void PS2Memory::processVIF1Data(const uint8_t *data, uint32_t sizeBytes)
 
             const bool zeroExtend = (imm & 0x4000u) != 0u;
 
-            const bool fast = m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes && !maskEnable &&
-                              (vif1_regs.mode & 3u) == 0u && cl >= wl && PS2_VU1_DATA_SIZE >= 0x4000u &&
-                              ps2x::vif::unpackFast(m_vu1Data, data + pos, vuAddr, writeVectorCount, cl, wl, vn, vl, zeroExtend);
+            const uint32_t unpackMode = vif1_regs.mode & 3u;
+            const bool plain = !maskEnable && (unpackMode == 0u || unpackMode == 3u);
+            const bool fast = m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes && cl >= wl &&
+                              PS2_VU1_DATA_SIZE >= 0x4000u &&
+                              (plain ? ps2x::vif::unpackFast(m_vu1Data, data + pos, vuAddr, writeVectorCount, cl, wl, vn, vl, zeroExtend)
+                                     : ps2x::vif::unpackMasked(m_vu1Data, data + pos, vuAddr, writeVectorCount, cl, wl, vn, vl, zeroExtend,
+                                                               maskEnable ? vif1_regs.mask : 0u, unpackMode, vif1_regs.row, vif1_regs.col));
             if (!fast && m_vu1Data && totalBytes > 0 && pos + totalBytes <= sizeBytes)
             {
                 const uint8_t *srcBase = data + pos;
