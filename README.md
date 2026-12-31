@@ -8,7 +8,8 @@ A fork of [ran-j/PS2Recomp](https://github.com/ran-j/PS2Recomp), an experimental
 
 **Graphics**
 * Vulkan renderer (paraLLEl-GS) with 1x, 2x and 4x internal resolution; the CPU renderer is still available.
-* FXAA and SMAA, picture shape, smooth or pixel filtering, and VSync options.
+* FSR 1 for windows larger than the picture, such as 4K.
+* FXAA and SMAA, picture shape from 4:3 to 32:9, smooth or pixel filtering, and VSync options.
 * PNG texture dumping and replacement, using PCSX2 file names.
 
 **Playing**
@@ -21,6 +22,7 @@ A fork of [ran-j/PS2Recomp](https://github.com/ran-j/PS2Recomp), an experimental
 
 **Performance**
 * AVX2 recompiler for VU microprograms, with interpreter fallback.
+* Optional thread for VIF1, VU1 and the GIF paths (MTVU), switched in the menu.
 * Less work when unpacking VIF data, skipping clean VU pipelines and handling replacement textures.
 
 **Setup (Windows)**
@@ -28,6 +30,7 @@ A fork of [ran-j/PS2Recomp](https://github.com/ran-j/PS2Recomp), an experimental
 
 **For developers**
 * Per-game profiles: overlay resolution, input filter, scanout policy, draw filter, texture provider and an extra menu tab.
+* A log for each session in `logs/`: the PC, the options, crashes, freezes and slow frames.
 * Headless runs with scripted input, GS capture and replay, and CSV profiling.
 
 ### Fixes
