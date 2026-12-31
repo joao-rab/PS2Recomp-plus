@@ -477,6 +477,8 @@ namespace ps2host
             if (slider("Game speed", "How fast the game runs. 100% is the console's speed.", s.speed, 100, 800, 25, "%d%%")) apply();
             if (slider("Fast forward speed", "How fast fast forward goes, against normal speed. What your PC can't reach, it doesn't.", s.fastSpeed, 100, 800, 25, "%d%%"))
                 apply();
+            if (toggle("Multithreaded VU1 (MTVU)", "Runs the console's graphics processor (VU1) on another processor core, which can raise the frame rate in heavy scenes. Uses a little more processor, and may not help on PCs with few cores. It changes at once.", s.vuThread))
+                apply();
             if (toggle("Pause in the background", "Pauses the game while another window is in use.", s.pauseUnfocused))
                 apply();
             if (toggle("Save state backup", "Saving over a slot keeps the state that was there, as a .state.backup file.", s.stateBackup))

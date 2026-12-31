@@ -24,6 +24,9 @@ namespace ps2stats
     }
 
     inline std::atomic<uint64_t> gameCpuNs{0}, vuNs{0}, gifNs{0}, waitNs{0}, packets{0}, bytes{0}, batches{0};
+    // With VU1 on its own thread: that thread's time, and the game thread's waits for it.
+    inline std::atomic<uint64_t> graphicsCpuNs{0}, syncNs{0}, syncs{0};
+    inline thread_local bool onGraphicsThread = false;
     inline std::atomic<bool> heavy{false}; // the game thread used most of the last interval's frames
     void startProfiler();                  // call on the game thread
 
@@ -54,7 +57,7 @@ namespace ps2stats
             return;
         static auto last = std::chrono::steady_clock::now();
         static uint64_t frames = 0, lastGs = threadCpuNs(), lastGame = 0, lastVu = 0, lastGif = 0, lastWait = 0,
-                        lastPackets = 0, lastBytes = 0, lastBatches = 0;
+                        lastPackets = 0, lastBytes = 0, lastBatches = 0, lastGraphics = 0, lastSync = 0, lastSyncs = 0;
         ++frames;
         const auto now = std::chrono::steady_clock::now();
         const double seconds = std::chrono::duration<double>(now - last).count();
@@ -69,11 +72,16 @@ namespace ps2stats
         const double game = perFrame(gameCpuNs.load(), lastGame) / 1e6, gs = perFrame(threadCpuNs(), lastGs) / 1e6,
                      vu = perFrame(vuNs.load(), lastVu) / 1e6, gif = perFrame(gifNs.load(), lastGif) / 1e6,
                      wait = perFrame(waitNs.load(), lastWait) / 1e6, count = perFrame(packets.load(), lastPackets),
-                     size = perFrame(bytes.load(), lastBytes) / 1024.0, sent = perFrame(batches.load(), lastBatches);
+                     size = perFrame(bytes.load(), lastBytes) / 1024.0, sent = perFrame(batches.load(), lastBatches),
+                     graphics = perFrame(graphicsCpuNs.load(), lastGraphics) / 1e6,
+                     sync = perFrame(syncNs.load(), lastSync) / 1e6, waits = perFrame(syncs.load(), lastSyncs);
         heavy = game > 12.0;
         std::fprintf(stderr, "[cpu] gif_fast=%d fps=%.1f game_thread=%.2f ms (vu=%.2f, of which gif=%.2f, waiting_gs=%.2f) "
                              "gs_thread=%.2f ms packets=%.0f batches=%.0f KB=%.0f (all per frame)\n",
                      gifFast() ? 1 : 0, double(frames) / seconds, game, vu, gif, wait, gs, count, sent, size);
+        if (graphics > 0.0)
+            std::fprintf(stderr, "[cpu] mtvu: graphics_thread=%.2f ms, game waited for it %.2f ms, %.1f syncs (all per frame)\n",
+                         graphics, sync, waits);
         frames = 0;
         last = now;
     }

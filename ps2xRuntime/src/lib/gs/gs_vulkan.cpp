@@ -892,7 +892,7 @@ void GSVulkanBackend::submitGif(std::span<const uint8_t> bytes)
         ps2stats::bytes += completeBytes;
         // Reading the thread's clock is a system call: once in 64 packets is enough for a 2 s report.
         if ((ps2stats::packets.load() & 63u) == 0u)
-            ps2stats::gameCpuNs = ps2stats::threadCpuNs();
+            (ps2stats::onGraphicsThread ? ps2stats::graphicsCpuNs : ps2stats::gameCpuNs) = ps2stats::threadCpuNs();
     }
     if (ps2stats::gifFast())
     {

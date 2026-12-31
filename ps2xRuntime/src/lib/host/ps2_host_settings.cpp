@@ -175,6 +175,7 @@ namespace
         flag("texture_replace", settings.textureReplace);
         flag("texture_dump", settings.textureDump);
         flag("state_backup", settings.stateBackup);
+        flag("vu_thread", settings.vuThread);
         get("language", [&](auto text) { return stringValue(text, settings.language); });
         flag("swap_confirm", settings.swapConfirm);
         std::array<int, Actions> shortcutKeys{}, shortcutPads{};
@@ -334,7 +335,7 @@ bool ps2host::save(const Settings &s, const fs::path &path, std::string &error)
             << "volume = " << s.volume << "\nmute = " << s.mute << '\n'
             << "pause_unfocused = " << s.pauseUnfocused << '\n'
             << "texture_replace = " << s.textureReplace << "\ntexture_dump = " << s.textureDump << '\n'
-            << "state_backup = " << s.stateBackup << "\ndeadzone = " << s.input.deadzone << '\n';
+            << "vu_thread = " << s.vuThread << "\nstate_backup = " << s.stateBackup << "\ndeadzone = " << s.input.deadzone << '\n';
         if (!s.bootElf.empty()) { out << "boot_elf = "; quoted(out, s.bootElf); out << '\n'; }
         if (!s.discImage.empty()) { out << "disc_image = "; quoted(out, s.discImage); out << '\n'; }
         out << "texture_root = "; quoted(out, s.textureRoot); out << '\n';
@@ -396,6 +397,7 @@ void ps2host::applyEnvironment(Settings &s)
     flag("PS2X_TEXTURE_DUMP", s.textureDump);
     flag("PS2X_TEXTURE_REPLACE", s.textureReplace);
     flag("PS2X_STATE_BACKUP", s.stateBackup);
+    flag("PS2X_MTVU", s.vuThread);
     if (const char *root = std::getenv("PS2X_TEXTURE_ROOT"); root && *root)
         s.textureRoot = root;
     if (const char *root = std::getenv("PS2X_STATE_ROOT"); root && *root)

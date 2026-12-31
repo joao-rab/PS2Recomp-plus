@@ -102,6 +102,7 @@ namespace ps2host
         int scale = 1, textureFilter = 0;
         int speed = 100, fastSpeed = 200, volume = 100;
         bool mute = false, pauseUnfocused = false, showFps = false;
+        bool vuThread = false; // VIF1, VU1 and the GIF paths on a thread of their own
         bool textureReplace = false, textureDump = false, stateBackup = false;
         std::string textureRoot = "textures";
         std::string stateRoot = "states";

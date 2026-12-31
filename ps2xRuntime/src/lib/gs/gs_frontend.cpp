@@ -258,12 +258,12 @@ bool GS::readFinalFrame(std::vector<uint8_t> &pixels, uint32_t &width, uint32_t 
     return copyLatchedHostPresentationFrame(pixels, width, height);
 }
 
-void GS::queueVBlank()
+void GS::queueVBlank(const GSDisplayState &shown)
 {
     std::lock_guard lock(m_stateMutex);
     if (!m_trace && !m_vulkan)
         return;
-    const auto request = buildPresentationRequestUnlocked();
+    const auto request = buildPresentationRequestUnlocked(shown);
     if (m_trace)
     {
         const uint64_t display[]{request.pmode, request.smode1, request.smode2, request.dispfb1, request.display1,
@@ -738,21 +738,30 @@ void GS::refreshDisplaySnapshot()
     snapshotVRAM();
 }
 
-GSPresentationRequest GS::buildPresentationRequestUnlocked() const
+GSDisplayState GS::displayState() const
+{
+    if (!m_privRegs)
+        return {};
+    return {m_privRegs->pmode, m_privRegs->smode1, m_privRegs->smode2, m_privRegs->dispfb1, m_privRegs->display1,
+            m_privRegs->dispfb2, m_privRegs->display2, m_privRegs->bgcolor,
+            m_privRegs->vsyncTick.load(std::memory_order_acquire)};
+}
+
+GSPresentationRequest GS::buildPresentationRequestUnlocked(const GSDisplayState &display) const
 {
     GSPresentationRequest request{};
     request.scanoutPolicy = m_scanoutPolicy;
     if (!m_privRegs)
         return request;
-    request.pmode = m_privRegs->pmode;
-    request.smode2 = m_privRegs->smode2;
-    request.smode1 = m_privRegs->smode1;
-    request.dispfb1 = m_privRegs->dispfb1;
-    request.display1 = m_privRegs->display1;
-    request.dispfb2 = m_privRegs->dispfb2;
-    request.display2 = m_privRegs->display2;
-    request.bgcolor = m_privRegs->bgcolor;
-    request.vsyncTick = m_privRegs->vsyncTick.load(std::memory_order_acquire);
+    request.pmode = display.pmode;
+    request.smode2 = display.smode2;
+    request.smode1 = display.smode1;
+    request.dispfb1 = display.dispfb1;
+    request.display1 = display.display1;
+    request.dispfb2 = display.dispfb2;
+    request.display2 = display.display2;
+    request.bgcolor = display.bgcolor;
+    request.vsyncTick = display.vsyncTick;
     request.contextFrames[0] = m_ctx[0].frame;
     request.contextFrames[1] = m_ctx[1].frame;
     request.preferredSource = m_preferredDisplaySourceFrame;
@@ -776,7 +785,7 @@ void GS::latchHostPresentationFrame()
             m_hostPresentationWidth = m_hostPresentationHeight = 0u;
             return;
         }
-        request = buildPresentationRequestUnlocked();
+        request = buildPresentationRequestUnlocked(displayState());
     }
 
     PresentationFrame frame{};
@@ -1382,6 +1391,9 @@ void GS::writeRegister(uint8_t regAddr, uint64_t value)
 
 void GS::writeRegisterUnlocked(uint8_t regAddr, uint64_t value)
 {
+    if (regAddr >= 0x59u && regAddr <= 0x5Fu)
+        m_packetsSetDisplay.store(true, std::memory_order_release);
+
     const bool interestingReg =
         regAddr == GS_REG_PRIM ||
         regAddr == GS_REG_RGBAQ ||

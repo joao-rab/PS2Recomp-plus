@@ -136,12 +136,15 @@ namespace ps2_stubs
                 return;
             }
 
-            runtime->gs().writeRegister(static_cast<uint8_t>(clear.testa.reg & 0xFFu), clear.testa.value);
-            runtime->gs().writeRegister(static_cast<uint8_t>(clear.prim.reg & 0xFFu), clear.prim.value);
-            runtime->gs().writeRegister(static_cast<uint8_t>(clear.rgbaq.reg & 0xFFu), clear.rgbaq.value);
-            runtime->gs().writeRegister(static_cast<uint8_t>(clear.xyz2a.reg & 0xFFu), clear.xyz2a.value);
-            runtime->gs().writeRegister(static_cast<uint8_t>(clear.xyz2b.reg & 0xFFu), clear.xyz2b.value);
-            runtime->gs().writeRegister(static_cast<uint8_t>(clear.testb.reg & 0xFFu), clear.testb.value);
+            runtime->memory().queueGraphics([&gs = runtime->gs(), clear]
+            {
+                gs.writeRegister(static_cast<uint8_t>(clear.testa.reg & 0xFFu), clear.testa.value);
+                gs.writeRegister(static_cast<uint8_t>(clear.prim.reg & 0xFFu), clear.prim.value);
+                gs.writeRegister(static_cast<uint8_t>(clear.rgbaq.reg & 0xFFu), clear.rgbaq.value);
+                gs.writeRegister(static_cast<uint8_t>(clear.xyz2a.reg & 0xFFu), clear.xyz2a.value);
+                gs.writeRegister(static_cast<uint8_t>(clear.xyz2b.reg & 0xFFu), clear.xyz2b.value);
+                gs.writeRegister(static_cast<uint8_t>(clear.testb.reg & 0xFFu), clear.testb.value);
+            });
         }
 
         void writePacketBuilderCurrent(uint8_t *rdram, PS2Runtime *runtime, uint32_t stateAddr, uint32_t currentAddr);
@@ -783,6 +786,7 @@ namespace ps2_stubs
         mem.processPendingTransfers();
 
         ps2TraceGuestRangeWrite(rdram, dstAddr, totalImageBytes, "sceGsExecStoreImage", ctx);
+        mem.syncGraphics();
         runtime->gs().consumeLocalToHostBytes(dst, totalImageBytes);
         runtime->guestFree(pktAddr);
 
@@ -1216,7 +1220,8 @@ namespace ps2_stubs
             if (sendsClear && hasSeededGsClearPacket(db.clear0))
             {
                 const uint32_t clearContext = static_cast<uint32_t>((db.clear0.prim.value >> 9) & 0x1u);
-                runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear0.rgbaq.value));
+                runtime->memory().queueGraphics([&gs = runtime->gs(), clearContext, color = static_cast<uint32_t>(db.clear0.rgbaq.value)]
+                                                { gs.clearFramebufferContext(clearContext, color); });
             }
             if (sendsClear)
                 applyGsClearPacket(runtime, db.clear0);
@@ -1228,7 +1233,8 @@ namespace ps2_stubs
             if (sendsClear && hasSeededGsClearPacket(db.clear1))
             {
                 const uint32_t clearContext = static_cast<uint32_t>((db.clear1.prim.value >> 9) & 0x1u);
-                runtime->gs().clearFramebufferContext(clearContext, static_cast<uint32_t>(db.clear1.rgbaq.value));
+                runtime->memory().queueGraphics([&gs = runtime->gs(), clearContext, color = static_cast<uint32_t>(db.clear1.rgbaq.value)]
+                                                { gs.clearFramebufferContext(clearContext, color); });
             }
             if (sendsClear)
                 applyGsClearPacket(runtime, db.clear1);

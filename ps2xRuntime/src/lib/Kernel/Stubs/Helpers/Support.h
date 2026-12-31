@@ -2076,10 +2076,11 @@ namespace
     {
         if (!runtime || !pairs || !runtime->syncCoreSubsystems())
             return;
-        for (size_t i = 0; i < pairCount; ++i)
+        runtime->memory().queueGraphics([&gs = runtime->gs(), list = std::vector<GsRegPairMem>(pairs, pairs + pairCount)]
         {
-            runtime->gs().writeRegister(static_cast<uint8_t>(pairs[i].reg & 0xFFu), pairs[i].value);
-        }
+            for (const GsRegPairMem &pair : list)
+                gs.writeRegister(static_cast<uint8_t>(pair.reg & 0xFFu), pair.value);
+        });
     }
 
     static void seedGsDrawEnv1(GsDrawEnv1Mem &env,

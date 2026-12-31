@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <array>
 #include <functional>
+#include <memory>
 #include <vector>
 #include <unordered_map>
 #include "ps2_io_registers.h"
@@ -271,6 +272,8 @@ struct JumpTable
     std::vector<uint32_t> targets; // Jump targets
 };
 
+class GraphicsThread;
+
 class PS2Memory
 {
 public:
@@ -352,6 +355,28 @@ public:
     void setVu1MscalCallback(Vu1MscalCallback cb) { m_vu1MscalCallback = std::move(cb); }
     using Vu1MscntCallback = std::function<void(uint32_t top, uint32_t itop)>;
     void setVu1MscntCallback(Vu1MscntCallback cb) { m_vu1MscntCallback = std::move(cb); }
+
+    // The optional thread for VIF1, VU1 and the GIF paths. While it is off these do everything at once.
+    // Any thread can ask for a change; the EE's own makes it, at the end of a frame.
+    void wantGraphicsThread(bool on) { m_graphicsWanted.store(on, std::memory_order_relaxed); }
+    void updateGraphicsThread()
+    {
+        if (m_graphicsWanted.load(std::memory_order_relaxed) != m_graphicsOn)
+            switchGraphicsThread();
+    }
+    void stopGraphicsThread();
+    // Waits until the queued work is done. Needed before touching anything that work reads or writes: VU1 memory,
+    // VIF1 registers, CSR, SIGLBLID, the PATH3 mask and the GS itself.
+    void syncGraphics() const
+    {
+        if (m_graphics)
+            waitForGraphics();
+    }
+    bool onGraphicsThread() const;
+    // Runs call in order with the queued work, which may be after this returns.
+    void queueGraphics(std::function<void()> call, bool endsFrame = false);
+    // Says whether the next transfers have to be done at once, on the EE's thread.
+    void setGraphicsAtOnce(std::function<bool()> condition) { m_graphicsAtOnce = std::move(condition); }
 
     uint8_t *getVU1Code() { return m_vu1Code; }
     const uint8_t *getVU1Code() const { return m_vu1Code; }
@@ -520,6 +545,13 @@ public:
     Ps2Ipu m_ipu;
     bool m_toIpuLastTag = false;
     void queueCompletedDmacCause(uint32_t cause);
+    void waitForGraphics() const;
+    void switchGraphicsThread();
+    void collectTransfers(std::vector<PendingTransfer> &transfers, std::vector<std::vector<uint8_t>> &out);
+    std::function<bool()> m_graphicsAtOnce;
+    std::unique_ptr<GraphicsThread> m_graphics; // kept, idle, while the option is off
+    bool m_graphicsOn = false;                  // whether new work goes to it; for the EE's thread only
+    std::atomic<bool> m_graphicsWanted{false};
 };
 
 #endif // PS2_MEMORY_H

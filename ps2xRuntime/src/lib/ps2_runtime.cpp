@@ -661,6 +661,7 @@ PS2Runtime::~PS2Runtime()
     try
     {
         requestStop();
+        m_memory.stopGraphicsThread();
         m_saveStates->finish();
         m_iopSubsystem.reset();
         m_iopHost.reset();
@@ -808,46 +809,49 @@ bool PS2Runtime::syncCoreSubsystems()
         return true;
     }
 
+    m_memory.stopGraphicsThread();
     m_gs.init(gsVram, static_cast<uint32_t>(PS2_GS_VRAM_SIZE), &m_memory.gs());
     m_gifArbiter.setProcessPacketFn([this](const uint8_t *data, uint32_t size)
                                     { m_gs.processGIFPacket(data, size); });
     m_memory.setGifArbiter(&m_gifArbiter);
-    m_memory.setVu1MscalCallback([this](uint32_t startPC, uint32_t top, uint32_t itop)
-                                 {
-                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
-                                     if (!cpuContext)
-                                     {
-                                         cpuContext = &m_cpuContext;
-                                     }
-                                     m_vu1.state().dBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
-                                                   m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                   m_gs, &m_memory, startPC, top, itop, 65536);
-                                     cpuContext->vu0_vpu_stat =
-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
-    m_memory.setVu1MscntCallback([this](uint32_t top, uint32_t itop)
-                                 {
-                                     R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
-                                     if (!cpuContext)
-                                     {
-                                         cpuContext = &m_cpuContext;
-                                     }
-                                     m_vu1.state().dBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
-                                     m_vu1.state().tBitEnabled =
-                                         (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
-                                     m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE,
-                                                  m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
-                                                  m_gs, &m_memory, top, itop, 65536);
-                                     cpuContext->vu0_vpu_stat =
-                                         (cpuContext->vu0_vpu_stat & ~0x0600u) |
-                                         (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
-                                         (m_vu1.state().stoppedByT ? 0x0400u : 0u); });
+    // run is the call to the VU, between passing it the EE's debug-stop enables and reporting what stopped it.
+    const auto runVu1 = [this](const auto &run)
+    {
+        if (m_memory.onGraphicsThread())
+        {
+            // The EE's registers are out of reach here; with stops enabled this runs on the EE's own thread.
+            m_vu1.state().dBitEnabled = false;
+            m_vu1.state().tBitEnabled = false;
+            run();
+            return;
+        }
+        R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+        if (!cpuContext)
+            cpuContext = &m_cpuContext;
+        m_vu1.state().dBitEnabled = (cpuContext->vu0_fbrst & (1u << 10)) != 0u;
+        m_vu1.state().tBitEnabled = (cpuContext->vu0_fbrst & (1u << 11)) != 0u;
+        run();
+        cpuContext->vu0_vpu_stat = (cpuContext->vu0_vpu_stat & ~0x0600u) |
+                                   (m_vu1.state().stoppedByD ? 0x0200u : 0u) |
+                                   (m_vu1.state().stoppedByT ? 0x0400u : 0u);
+    };
+    m_memory.setVu1MscalCallback([this, runVu1](uint32_t startPC, uint32_t top, uint32_t itop)
+    {
+        runVu1([&] { m_vu1.execute(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                   m_gs, &m_memory, startPC, top, itop, 65536); });
+    });
+    m_memory.setVu1MscntCallback([this, runVu1](uint32_t top, uint32_t itop)
+    {
+        runVu1([&] { m_vu1.resume(m_memory.getVU1Code(), PS2_VU1_CODE_SIZE, m_memory.getVU1Data(), PS2_VU1_DATA_SIZE,
+                                  m_gs, &m_memory, top, itop, 65536); });
+    });
+    m_memory.setGraphicsAtOnce([this]
+    {
+        const R5900Context *cpuContext = m_eeScheduler ? m_eeScheduler->currentContext() : nullptr;
+        if (!cpuContext)
+            cpuContext = &m_cpuContext;
+        return (cpuContext->vu0_fbrst & 0x0C00u) != 0u || (cpuContext->vu0_vpu_stat & 0x0600u) != 0u;
+    });
     resetIop();
     m_vu0.reset();
     m_vu1.reset();
@@ -2761,6 +2765,7 @@ bool PS2Runtime::canSaveMachineState() const
 
 void PS2Runtime::machineState(ps2x::StateArchive &a)
 {
+    m_memory.syncGraphics();
     if (a.loading())
         m_gs.stopCapture();
     m_eeScheduler->state(a);
@@ -2970,6 +2975,7 @@ void PS2Runtime::applyHostSettings()
     hostclock::setSpeedPercent(unsigned(m_fastForward ? next.fastSpeed : next.speed));
     hostclock::setVolumePercent(next.mute ? 0u : unsigned(next.volume));
     m_saveStates->setKeepBackup(next.stateBackup);
+    m_memory.wantGraphicsThread(next.vuThread);
     for (int port = 0; port < 2; ++port)
         if (!m_settingsApplied || next.memoryCards[port] != old.memoryCards[port])
             ps2_stubs::chooseMemoryCard(port, next.memoryCards[port]);
@@ -3437,6 +3443,7 @@ void PS2Runtime::run()
     {
         gameThread.join();
     }
+    m_memory.stopGraphicsThread();
     m_gs.stopCapture();
     sampleProfile(true);
     if (const char *output = std::getenv("PS2X_HEADLESS_IMAGE"); m_headless && output && *output)

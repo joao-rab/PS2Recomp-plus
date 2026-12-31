@@ -2,6 +2,7 @@
 #define PS2_GS_FRONTEND_H
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -103,6 +104,13 @@ struct GSDebugHistoryEntry
     bool usedPreferred = false;
 };
 
+// The privileged registers that decide what the display shows.
+struct GSDisplayState
+{
+    uint64_t pmode = 0, smode1 = 0, smode2 = 0, dispfb1 = 0, display1 = 0, dispfb2 = 0, display2 = 0, bgcolor = 0;
+    uint64_t vsyncTick = 0;
+};
+
 namespace ps2host { class TraceWriter; }
 
 class GS
@@ -125,7 +133,12 @@ public:
     void setVulkanUi(struct ImDrawData *data, bool redraw);
     void stopVulkanRenderer();
     [[nodiscard]] bool usesVulkanRenderer() const;
-    void queueVBlank();
+    void queueVBlank() { queueVBlank(displayState()); }
+    // For a frame end that is handled later than it happened: shown is what the registers held then.
+    void queueVBlank(const GSDisplayState &shown);
+    [[nodiscard]] GSDisplayState displayState() const;
+    // Whether the game has ever set display registers from inside GIF packets.
+    [[nodiscard]] bool packetsSetDisplay() const { return m_packetsSetDisplay.load(std::memory_order_acquire); }
     bool startCapture(const std::filesystem::path &path);
     void stopCapture();
     bool readFinalFrame(std::vector<uint8_t> &pixels, uint32_t &width, uint32_t &height);
@@ -206,7 +219,7 @@ private:
     bool tryProcessNativeImageUploadPacket(const uint8_t *data, uint32_t sizeBytes);
     GSPrimitiveBatch buildDrawBatch(int vertexCount) const;
     void updatePreferredDisplaySourceForDraw(const GSPrimitiveBatch &batch);
-    GSPresentationRequest buildPresentationRequestUnlocked() const;
+    GSPresentationRequest buildPresentationRequestUnlocked(const GSDisplayState &display) const;
 
 
     GSContext &activeContext();
@@ -214,6 +227,7 @@ private:
     uint8_t *m_localMemoryStorage = nullptr;
     uint32_t m_localMemorySize = 0u;
     struct GSRegisters *m_privRegs = nullptr;
+    std::atomic<bool> m_packetsSetDisplay{false};
     std::unique_ptr<ps2host::TraceWriter> m_trace;
     mutable std::recursive_mutex m_stateMutex;
     mutable std::mutex m_backendLifetimeMutex;

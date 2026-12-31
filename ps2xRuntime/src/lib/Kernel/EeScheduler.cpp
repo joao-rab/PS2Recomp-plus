@@ -1,5 +1,6 @@
 #include "runtime/savestate.h"
 #include "../host_clock.h"
+#include "../ps2_cpu_stats.h"
 #include "runtime/ee_scheduler.h"
 
 #include "ps2_log.h"
@@ -2024,7 +2025,16 @@ void EeScheduler::processEvent(const EeEvent &event)
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
-        m_runtime.gs().queueVBlank();
+        {
+            auto &memory = m_runtime.memory();
+            GS &gs = m_runtime.gs();
+            if (gs.packetsSetDisplay())
+                memory.syncGraphics();
+            if (ps2stats::enabled())
+                ps2stats::gameCpuNs = ps2stats::threadCpuNs();
+            memory.queueGraphics([&gs, display = gs.displayState()] { gs.queueVBlank(display); }, true);
+            memory.updateGraphicsThread();
+        }
         if ((m_vsyncTick & 1u) != 0u)
         {
             m_runtime.memory().gs().csr.fetch_or(0x2000ull, std::memory_order_acq_rel);
