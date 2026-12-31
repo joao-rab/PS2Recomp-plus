@@ -51,6 +51,22 @@ namespace
         uint16_t held = 0;
         std::array<uint8_t, 4> axes{128, 128, 128, 128};
     };
+
+    // For a frame rate that follows the monitor, as exactly as the system knows it.
+    void readMonitorRate(SDL_Window *window)
+    {
+        if (const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)))
+        {
+            double hz = mode->refresh_rate;
+            if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0)
+            {
+                const double exact = double(mode->refresh_rate_numerator) / mode->refresh_rate_denominator;
+                if (exact - mode->refresh_rate < 1.0 && mode->refresh_rate - exact < 1.0)
+                    hz = exact;
+            }
+            hostclock::setMonitorRate(hz);
+        }
+    }
 }
 
 namespace
@@ -165,6 +181,8 @@ struct SdlHost::Impl
         if (native)
             flags |= SDL_WINDOW_VULKAN;
         window = SDL_CreateWindow(title.c_str(), width, height, flags);
+        if (window)
+            readMonitorRate(window);
         vulkan = window && native;
         dirty = true;
         if (window && !native)
@@ -411,18 +429,7 @@ bool SdlHost::pump()
         next[0].axes[3] = digitalAxis(SDL_SCANCODE_W, SDL_SCANCODE_S, next[0].axes[3]);
     }
 
-    // For a frame rate that follows the monitor, as exactly as the system knows it.
-    if (const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(m_impl->window)))
-    {
-        double hz = mode->refresh_rate;
-        if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0)
-        {
-            const double exact = double(mode->refresh_rate_numerator) / mode->refresh_rate_denominator;
-            if (exact - mode->refresh_rate < 1.0 && mode->refresh_rate - exact < 1.0)
-                hz = exact;
-        }
-        hostclock::setMonitorRate(hz);
-    }
+    readMonitorRate(m_impl->window);
 
     {
         uint32_t pad = 0;

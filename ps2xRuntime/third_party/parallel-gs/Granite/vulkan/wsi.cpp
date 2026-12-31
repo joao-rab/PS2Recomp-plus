@@ -1512,7 +1512,10 @@ bool WSI::begin_frame()
 	auto next_frame_start = Util::get_current_time_nsecs();
 #endif
 
+	begin_times = {};
+	const auto context_start = Util::get_current_time_nsecs();
 	device->next_frame_context();
+	begin_times.context = uint64_t(Util::get_current_time_nsecs() - context_start);
 	external_release.reset();
 
 #ifdef VULKAN_WSI_TIMING_DEBUG
@@ -1566,8 +1569,10 @@ bool WSI::begin_frame()
 		}
 
 		auto acquire_ts = device->write_calibrated_timestamp();
+		const auto acquire_begin = Util::get_current_time_nsecs();
 		result = table->vkAcquireNextImageKHR(context->get_device(), swapchain, acquire_timeout, acquire->get_semaphore(),
 		                                      fence ? fence->get_fence() : VK_NULL_HANDLE, &swapchain_index);
+		begin_times.acquire += uint64_t(Util::get_current_time_nsecs() - acquire_begin);
 		device->register_time_interval("WSI", std::move(acquire_ts), device->write_calibrated_timestamp(), "acquire");
 
 		if (result == VK_TIMEOUT || result == VK_NOT_READY)
@@ -1609,7 +1614,9 @@ bool WSI::begin_frame()
 			// WSI signals this, which exists outside the domain of our Vulkan queues.
 			acquire->set_signal_is_foreign_queue();
 
+			const auto latency_begin = Util::get_current_time_nsecs();
 			wait_swapchain_latency();
+			begin_times.latency += uint64_t(Util::get_current_time_nsecs() - latency_begin);
 
 			if (supports_present_timing.feedback)
 			{

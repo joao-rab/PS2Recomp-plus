@@ -2,6 +2,7 @@
 
 #include "host_overlay.h"
 #include "../host_clock.h"
+#include "../session_log.h"
 #include "ui_vulkan.h"
 #include "fsr_vulkan.h"
 #include "wsi.hpp"
@@ -125,10 +126,22 @@ public:
                 sync = ps2host::Sync::Fifo;
                 following = true;
                 if (!hostclock::monitorDue())
+                {
+                    ps2session::pictureSkipped();
                     return;
+                }
             }
             else if (hostclock::aboveMonitor())
+            {
+                // Some drivers make the game wait even in front of a queue that keeps only the newest picture, and it
+                // would run slow. So the monitor gets no more pictures than it can show.
                 noWait = true;
+                if (!hostclock::monitorTakes())
+                {
+                    ps2session::pictureSkipped();
+                    return;
+                }
+            }
         }
         if (sync != m_sync || noWait != m_noWait)
         {
@@ -144,6 +157,7 @@ public:
         const auto began = hostclock::Clock::now();
         if (!m_wsi.begin_frame())
             return;
+        const auto ready = hostclock::Clock::now();
 
         const auto &target = device().get_swapchain_view().get_image();
         if (!canBlitTo(target))
@@ -196,9 +210,14 @@ public:
                                 VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         m_ui.draw(device(), *commands);
         device().submit(commands);
+        const auto drawn = hostclock::Clock::now();
         m_wsi.end_frame();
+        const auto shown = hostclock::Clock::now();
+        const auto &waits = m_wsi.get_begin_times();
+        ps2session::presenting({ready - began, std::chrono::nanoseconds(waits.context), std::chrono::nanoseconds(waits.acquire),
+                                std::chrono::nanoseconds(waits.latency), drawn - ready, shown - drawn});
         if (following)
-            hostclock::monitorPresented(hostclock::Clock::now() - began);
+            hostclock::monitorPresented(shown - began);
         ps2host::countPresentedFrame();
     }
 

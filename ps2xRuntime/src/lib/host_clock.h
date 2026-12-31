@@ -30,6 +30,7 @@ namespace hostclock
     bool followingMonitor(); // one picture for each refresh
     bool aboveMonitor();     // more pictures than the monitor shows
     bool monitorDue();       // false while a queue in front of the monitor empties
+    bool monitorTakes();     // above the monitor's rate: true for as many pictures as it shows
     void monitorPresented(std::chrono::nanoseconds spent);
     void sleepFor(std::chrono::nanoseconds duration);
 

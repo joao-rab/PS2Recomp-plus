@@ -101,14 +101,41 @@ bool hostclock::aboveMonitor()
 
 bool hostclock::monitorDue() { return Clock::now().time_since_epoch().count() >= g_restUntil.load(std::memory_order_relaxed); }
 
+bool hostclock::monitorTakes()
+{
+    // A little under the rate the monitor claims, so that the pictures cannot pile up.
+    static Clock::time_point due{};
+    const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.005 / g_monitorHz.load(std::memory_order_relaxed)));
+    const auto now = Clock::now();
+    if (now < due)
+        return false;
+    due = std::max(due + period, now);
+    return true;
+}
+
 void hostclock::monitorPresented(std::chrono::nanoseconds spent)
 {
     // Made to wait: the pictures come faster than the monitor really takes them (it reports 75, it does 74.97).
     // The game's clock gives way a little at a time.
     static unsigned calm = 0u;
+    static unsigned sinceRest = 1000u, noRest = 0u, patience = 0u;
     const unsigned slack = g_slack.load(std::memory_order_relaxed);
+    sinceRest = std::min(sinceRest + 1u, 1000u);
+    if (noRest)
+        --noRest;
     if (spent > std::chrono::milliseconds(4))
     {
+        // A rest empties the queue. When the very next pictures take long all the same, the queue is not what they
+        // wait for, and resting again and again would show one picture in three.
+        if (noRest)
+            return;
+        if (sinceRest <= 4u)
+        {
+            patience = std::min(patience ? patience * 2u : 600u, 9600u);
+            noRest = patience;
+            return;
+        }
+        sinceRest = 0u;
         g_slack.store(std::min(slack + 2000u, 40000u), std::memory_order_relaxed);
         const std::chrono::duration<double> two(2.0 / g_monitorHz.load(std::memory_order_relaxed));
         g_restUntil.store((Clock::now() + std::chrono::duration_cast<Clock::duration>(two)).time_since_epoch().count(),
@@ -119,6 +146,7 @@ void hostclock::monitorPresented(std::chrono::nanoseconds spent)
     {
         g_slack.store(slack - std::min(slack, 1000u), std::memory_order_relaxed);
         calm = 0u;
+        patience = 0u;
     }
 }
 

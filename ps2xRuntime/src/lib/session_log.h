@@ -3,6 +3,7 @@
 // The log of a session: logs/log.txt beside the game, always on, meant to be attached to a bug report. The logs of the
 // last sessions are kept as log-1.txt (the newest) to log-4.txt.
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <string>
 
@@ -24,6 +25,13 @@ namespace ps2session
     [[gnu::format(printf, 1, 2)]] void line(const char *format, ...);
 
     void presented();                                    // on the renderer's thread, for each frame the game shows
+    // The parts of handing a picture to the window. The first is getting a place for it, which includes the next three.
+    struct PictureTimes
+    {
+        std::chrono::nanoseconds place, gpu, image, screen, draw, give;
+    };
+    void presenting(const PictureTimes &times);
+    void pictureSkipped();                               // left out so that the queue in front of the monitor empties
     void gap();                                          // the next frame may take long and says nothing about speed
     void poll(bool paused, uint64_t audioUnderruns);     // often, on the window's thread
 }

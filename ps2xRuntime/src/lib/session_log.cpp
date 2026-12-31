@@ -46,6 +46,8 @@ namespace
 #endif
 
     // Frames since the last report. Written by the renderer's thread, taken by the window's.
+    std::atomic<uint32_t> g_pictures{0}, g_skipped{0}, g_slowPictures{0};
+    std::atomic<uint64_t> g_pictureNs[6]{};
     std::atomic<uint32_t> g_frames{0}, g_slow{0}, g_verySlow{0}, g_worstUs{0};
     std::atomic<bool> g_gap{true};
 
@@ -352,6 +354,32 @@ void ps2session::presented()
     }
 }
 
+void ps2session::presenting(const PictureTimes &times)
+{
+    const std::chrono::nanoseconds parts[] = {times.place, times.gpu, times.image, times.screen, times.draw, times.give};
+    g_pictures.fetch_add(1, std::memory_order_relaxed);
+    for (unsigned i = 0; i < 6u; ++i)
+        g_pictureNs[i].fetch_add(static_cast<uint64_t>(parts[i].count()), std::memory_order_relaxed);
+    if (times.place + times.draw + times.give <= std::chrono::milliseconds(4))
+        return;
+    g_slowPictures.fetch_add(1, std::memory_order_relaxed);
+    // A run of them is worth a line of its own: a session may be shorter than the minute's summary.
+    static unsigned run = 0, told = 0;
+    static Clock::time_point last;
+    const auto now = Clock::now();
+    run = now - last < std::chrono::milliseconds(100) ? run + 1u : 1u;
+    last = now;
+    if (run == 30u && told < 20u)
+    {
+        ++told;
+        const auto ms = [&](unsigned i) { return double(parts[i].count()) / 1e6; };
+        line("[perf] pictures are slow to reach the window: wait %.1f ms (card %.1f, image %.1f, screen %.1f), drawing %.1f, system %.1f",
+             ms(0), ms(1), ms(2), ms(3), ms(4), ms(5));
+    }
+}
+
+void ps2session::pictureSkipped() { g_skipped.fetch_add(1, std::memory_order_relaxed); }
+
 void ps2session::poll(bool paused, uint64_t audioUnderruns)
 {
     static auto last = Clock::now();
@@ -407,6 +435,13 @@ void ps2session::poll(bool paused, uint64_t audioUnderruns)
          "processor per frame: game %.1f, vu1 thread %.1f, renderer %.1f ms; sound gaps %llu",
          double(frames) / playing, hostclock::frameRate(), hostclock::speedPercent(), double(worst) / 1000.0, slow, verySlow, gameMs, graphicsMs,
          gsMs, static_cast<unsigned long long>(audioUnderruns - underruns));
+    const uint32_t pictures = g_pictures.exchange(0), skipped = g_skipped.exchange(0), slowPictures = g_slowPictures.exchange(0);
+    double part[6];
+    for (unsigned i = 0; i < 6u; ++i)
+        part[i] = double(g_pictureNs[i].exchange(0)) / double(std::max(pictures, 1u)) / 1e6;
+    if (pictures)
+        line("[perf] window: %u pictures, %u left out, %u over 4 ms; per picture: wait %.1f ms (card %.1f, image %.1f, screen %.1f), "
+             "drawing %.1f, system %.1f", pictures, skipped, slowPictures, part[0], part[1], part[2], part[3], part[4], part[5]);
     underruns = audioUnderruns;
     playing = 0.0;
 }

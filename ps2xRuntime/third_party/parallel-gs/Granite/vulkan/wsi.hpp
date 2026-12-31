@@ -294,6 +294,9 @@ public:
 	// Acquires a frame from swapchain, also calls poll_input() after acquire
 	// since acquire tends to block.
 	bool begin_frame();
+	// What the last begin_frame() waited for, in nanoseconds: older work of the GPU, a free image, the picture on screen.
+	struct BeginTimes { uint64_t context = 0, acquire = 0, latency = 0; };
+	const BeginTimes &get_begin_times() const { return begin_times; }
 	// Presents and iterates frame context.
 	// Present is skipped if swapchain resource was not touched.
 	// The normal app loop is something like begin_frame() -> submit work -> end_frame().
@@ -401,6 +404,7 @@ private:
 	float swapchain_aspect_ratio = 1.0f;
 	VkSurfaceFormatKHR swapchain_surface_format = { VK_FORMAT_UNDEFINED, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR };
 	PresentMode current_present_mode = PresentMode::SyncToVBlank;
+	BeginTimes begin_times;
 	PresentMode present_mode = PresentMode::SyncToVBlank;
 	bool low_latency_mode_enable_present = false;
 	bool low_latency_mode_enable_gpu_submit = false;
