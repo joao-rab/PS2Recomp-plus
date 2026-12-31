@@ -612,6 +612,7 @@ private:
 
     PS2RomDevice m_romDevice;
     std::optional<ps2x::iop::GameIdentity> m_gameIdentity;
+    std::string m_loggedOptions;
     std::string m_gameStorageKey;
     OverlayResolver m_overlayResolver;
     AddressRange m_overlayRanges[2]{};

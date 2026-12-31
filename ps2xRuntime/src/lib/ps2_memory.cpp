@@ -3146,7 +3146,7 @@ void PS2Memory::registerCodeRegion(uint32_t start, uint32_t end)
     region.modified.resize(sizeInWords, false);
 
     m_codeRegions.push_back(region);
-    RUNTIME_LOG("Registered code region: " << std::hex << start << " - " << end << std::dec);
+    RUNTIME_DETAIL("Registered code region: " << std::hex << start << " - " << end << std::dec);
 }
 
 bool PS2Memory::isAddressInRegion(uint32_t address, const CodeRegion &region)

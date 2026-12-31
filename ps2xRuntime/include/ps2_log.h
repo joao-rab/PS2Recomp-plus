@@ -28,7 +28,7 @@
         const std::string _ps2_runtime_error_text =                                                                    \
             _ps2_runtime_error_stream.str();                                                                           \
                                                                                                                        \
-        std::cerr << _ps2_runtime_error_text;                                                                           \
+        ps2_log::print(std::cerr, _ps2_runtime_error_text);                                                             \
         ps2_log::append_runtime_log_text(_ps2_runtime_error_text);                                                      \
     } while (0)
 
@@ -103,6 +103,43 @@ inline void append_runtime_log_text(const std::string &text)
     }
 }
 
+// The messages of RUNTIME_DETAIL are printed only with PS2X_LOG_DETAIL=1; the debug panel always gets them.
+inline bool detailed()
+{
+    static const bool on = []()
+    {
+        const char *value = std::getenv("PS2X_LOG_DETAIL");
+        return value != nullptr && value[0] == '1';
+    }();
+    return on;
+}
+
+// Prints a message as whole lines. One that comes again and again, as when a game retries a read each frame, is
+// printed once and then counted.
+inline void print(std::ostream &out, std::string text)
+{
+    static std::mutex mutex;
+    static std::string last;
+    static uint64_t again = 0;
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    if (text.empty())
+        return;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (text == last)
+    {
+        ++again;
+        if ((again & (again - 1u)) == 0u && again >= 64u)
+            out << "  (the line above, " << again << " times more so far)\n";
+        return;
+    }
+    if (again != 0u)
+        out << "  (the line above, " << again << " times more)\n";
+    again = 0u;
+    last = text;
+    out << text + "\n" << std::flush;
+}
+
 inline std::vector<RuntimeLogEntry> snapshot_runtime_log_entries()
 {
     std::lock_guard<std::mutex> lock(runtime_log_mutex());
@@ -130,12 +167,27 @@ inline void clear_runtime_log_entries()
         }                                                                                                               \
         else                                                                                                            \
         {                                                                                                               \
-            std::cout << _ps2_runtime_log_text;                                                                         \
+            ps2_log::print(std::cout, _ps2_runtime_log_text);                                                           \
             ps2_log::append_runtime_log_text(_ps2_runtime_log_text);                                                    \
+        }                                                                                                               \
+    } while (0)
+#define RUNTIME_DETAIL(x)                                                                                               \
+    do                                                                                                                  \
+    {                                                                                                                   \
+        if (ps2_log::detailed())                                                                                        \
+        {                                                                                                               \
+            RUNTIME_LOG(x);                                                                                             \
+        }                                                                                                               \
+        else                                                                                                            \
+        {                                                                                                               \
+            std::ostringstream _ps2_runtime_detail_stream;                                                              \
+            _ps2_runtime_detail_stream << x;                                                                            \
+            ps2_log::append_runtime_log_text(_ps2_runtime_detail_stream.str());                                         \
         }                                                                                                               \
     } while (0)
 #else
 #define RUNTIME_LOG(x) do {} while(0)
+#define RUNTIME_DETAIL(x) do {} while(0)
 #endif
 
 #if AGRESSIVE_LOGS
@@ -147,7 +199,7 @@ inline std::string log_path()
     static std::string path;
     if (path.empty())
     {
-        path = (std::filesystem::current_path() / "ps2_log.txt").string();
+        path = (std::filesystem::current_path() / "logs" / "ps2_log.txt").string();
     }
     return path;
 }
@@ -162,7 +214,7 @@ inline int &depth()
     return d;
 }
 // Tracing every generated function with a flush per line took ~90% of the EE thread,
-// so the trace is opt-in: set PS2X_TRACE_CALLS=1 to write ps2_log.txt.
+// so the trace is opt-in: set PS2X_TRACE_CALLS=1 to write logs/ps2_log.txt.
 inline bool trace_calls_enabled()
 {
     static const bool enabled = []()
@@ -215,7 +267,7 @@ namespace ps2_log
 {
 inline std::string log_path()
 {
-    return (std::filesystem::current_path() / "ps2_log.txt").string();
+    return (std::filesystem::current_path() / "logs" / "ps2_log.txt").string();
 }
 inline void print_saved_location() {}
 }

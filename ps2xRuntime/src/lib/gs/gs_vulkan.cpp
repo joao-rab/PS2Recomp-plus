@@ -16,6 +16,7 @@
 #include "runtime/gs/gs_cpu_backend.h"
 #include "../host_clock.h"
 #include "../ps2_cpu_stats.h"
+#include "../session_log.h"
 
 #if defined(PS2X_HAVE_SDL_HOST)
 #include "../host/presenter_vulkan.h"
@@ -923,7 +924,7 @@ void GSVulkanBackend::writeRegister(uint8_t address, uint64_t value)
 void GSVulkanBackend::queueVBlank(const GSPresentationRequest &request)
 {
     auto *impl = m_impl.get();
-    m_impl->enqueue({[impl, request] { impl->present(request); ps2stats::frame(); }, 0u, true});
+    m_impl->enqueue({[impl, request] { impl->present(request); ps2stats::frame(); ps2session::presented(); }, 0u, true});
 }
 
 void GSVulkanBackend::finish()

@@ -90,6 +90,8 @@ uint64_t hostclock::frameMicroseconds(unsigned rate)
 
 void hostclock::setMonitorRate(double hz) { g_monitorHz.store(hz > 1.0 ? hz : 60.0, std::memory_order_relaxed); }
 
+double hostclock::monitorRate() { return g_monitorHz.load(std::memory_order_relaxed); }
+
 bool hostclock::followingMonitor() { return g_wantedRate.load(std::memory_order_relaxed) == 0u && speedPercent() == 100u; }
 
 bool hostclock::aboveMonitor()

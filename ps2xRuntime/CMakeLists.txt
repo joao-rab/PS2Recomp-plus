@@ -404,6 +404,7 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_vfs.cpp
     src/lib/ps2_runtime.cpp
     src/lib/ps2_cpu_profile.cpp
+    src/lib/session_log.cpp
     src/lib/ps2_savestate.cpp
     src/lib/ps2_cheats.cpp
     src/lib/ps2_vif1_interpreter.cpp

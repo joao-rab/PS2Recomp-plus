@@ -647,7 +647,7 @@ static int install(const wchar_t *build, const wchar_t *kit, const wchar_t *work
 	if (!CopyFileW(a, b, FALSE)) { fail(L"Could not write %ls (error %lu)", name, GetLastError()); return 0; }
 	join(b, a_dest, L"settings.toml");
 	if (!exists(b)) write_all(b, "renderer = \"vulkan\"\n", 20);
-	/* the runner reads the program and the disc from there when started by a double click, and logs to log.txt */
+	/* the runner reads the program and the disc from there when started by a double click, and logs to logs/log.txt */
 	if (!set_boot(b, name, a_rom)) { fail(L"Could not write settings.toml"); return 0; }
 	join(a, kit, L"licenses"); join(b, a_dest, L"licenses"); mkdirs(b); if (exists(a)) copy_matching(a, L"*", b);
 	return 1;
@@ -655,7 +655,7 @@ static int install(const wchar_t *build, const wchar_t *kit, const wchar_t *work
 
 /* what the last run of the game complained about */
 static void summarize_run(void) {
-	wchar_t p[LONGP]; join(p, a_dest, L"log.txt");
+	wchar_t p[LONGP]; join(p, a_dest, L"logs\\log.txt");
 	char *t = read_all(p, NULL); if (!t) return;
 	const char *marks[] = { "missing-target", "Unimplemented PS2", "[Syscall TODO]", "[function-table]", "[IOP/RPC trace:unhandled]", "fatal", "exception", "Failed to " };
 	static char seen[30][220]; int shown = 0;
@@ -672,7 +672,7 @@ static void summarize_run(void) {
 	free(t);
 	if (!shown) return;
 	note(L"");
-	note(L"## From the last run of the game (log.txt)");
+	note(L"## From the last run of the game (logs\\log.txt)");
 	for (int i = 0; i < shown; i++) note(L"    %hs", seen[i]);
 	post(L"  the last run left %d kind(s) of warnings: see the report\n", shown);
 }

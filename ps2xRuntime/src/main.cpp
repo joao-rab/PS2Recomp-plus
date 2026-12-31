@@ -1,4 +1,5 @@
 #include "lib/host/host_menu.h"
+#include "lib/session_log.h"
 #include "ps2_runtime.h"
 #include "games_database.h"
 #if defined(PS2X_ENABLE_DEBUG_UI) && !defined(PLATFORM_VITA)
@@ -101,6 +102,7 @@ namespace
         std::set_terminate([]()
                            {
                                std::cerr << "[terminate] unhandled exception" << std::endl;
+                               ps2session::writeGameState();
                                const std::exception_ptr ep = std::current_exception();
                                if (ep)
                                {
@@ -151,7 +153,7 @@ namespace
 
 #if !defined(__ANDROID__) && !defined(PLATFORM_VITA)
     // Started with no arguments (double click): settings.toml gives the guest ELF (boot_elf) and, optionally,
-    // the disc image (disc_image). The log then goes to log.txt.
+    // the disc image (disc_image). The log then goes to logs/log.txt.
     std::vector<std::filesystem::path> readBootSettings()
     {
         std::vector<std::filesystem::path> paths;
@@ -174,6 +176,7 @@ int main(int argc, char *argv[])
     redirectStdioToLogcat();
 #endif
     setupTerminateLogger();
+    ps2session::installCrashHandler();
 
     try
     {
@@ -183,8 +186,7 @@ int main(int argc, char *argv[])
             boot = readBootSettings();
         if (!boot.empty())
         {
-            std::freopen("log.txt", "w", stdout);
-            std::freopen("log.txt", "a", stderr);
+            ps2session::begin(boot[0].filename().string());
         }
 #endif
         std::filesystem::path pathObj = boot.empty() ? getExecutablePath(argc, argv) : boot[0];
@@ -266,10 +268,11 @@ int main(int argc, char *argv[])
             auto paths = PS2Runtime::getIoPaths();
             paths.cdImage = discImage;
             PS2Runtime::setIoPaths(paths);
-            std::cout << "Disc image " << PS2Runtime::getIoPaths().cdImage << std::endl;
+            std::cout << "Disc image " << PS2Runtime::getIoPaths().cdImage.filename() << std::endl; // no folders: logs get published
         }
 
         runtime.run();
+        ps2session::end();
 
 #ifdef _DEBUG
         ps2_log::print_saved_location();

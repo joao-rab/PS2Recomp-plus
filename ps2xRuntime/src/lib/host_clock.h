@@ -26,6 +26,7 @@ namespace hostclock
 
     // The window reports what its monitor refreshes at; the presenter asks how to hand pictures to it.
     void setMonitorRate(double hz);
+    double monitorRate();
     bool followingMonitor(); // one picture for each refresh
     bool aboveMonitor();     // more pictures than the monitor shows
     bool monitorDue();       // false while a queue in front of the monitor empties

@@ -1,5 +1,5 @@
 // PS2X_CPU_PROFILE=1 (Windows): samples where the game thread is, about once a millisecond, and keeps
-// cpu_profile.txt up to date with the counts. Only offsets inside this program are written; names are
+// logs/cpu_profile.txt up to date with the counts. Only offsets inside this program are written; names are
 // looked up afterwards from its symbol table.
 #include "ps2_cpu_stats.h"
 
@@ -37,6 +37,7 @@ namespace ps2stats
             uint64_t idle[2]{}, total[2]{};
             ULONG64 lastCycles = 0;
             uint32_t ticks = 0;
+            CreateDirectoryA("logs", nullptr);
             timeBeginPeriod(1);
             for (;;)
             {
@@ -95,7 +96,7 @@ namespace ps2stats
                 if (++ticks < 3000u)
                     continue;
                 ticks = 0;
-                if (FILE *file = std::fopen("cpu_profile.tmp", "w"))
+                if (FILE *file = std::fopen("logs/cpu_profile.tmp", "w"))
                 {
                     for (int h = 0; h < 2; ++h)
                     {
@@ -105,7 +106,7 @@ namespace ps2stats
                                          (unsigned long long)key.caller, key.module.empty() ? "." : key.module.c_str());
                     }
                     std::fclose(file);
-                    MoveFileExA("cpu_profile.tmp", "cpu_profile.txt", MOVEFILE_REPLACE_EXISTING);
+                    MoveFileExA("logs/cpu_profile.tmp", "logs/cpu_profile.txt", MOVEFILE_REPLACE_EXISTING);
                 }
             }
         }

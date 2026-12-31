@@ -1,5 +1,6 @@
 #include "host/host_menu.h"
 #include "ps2_cpu_stats.h"
+#include "session_log.h"
 #include "host/host_overlay.h"
 #include "runtime/ps2_cheats.h"
 #include "host/host_shortcuts.h"
@@ -1125,7 +1126,7 @@ bool PS2Runtime::loadELF(const std::string &elfPath)
             std::memset(dest + ph.filesz, 0, ph.memsz - ph.filesz);
         }
 
-        RUNTIME_LOG("Loading segment: 0x" << std::hex << ph.vaddr
+        RUNTIME_DETAIL("Loading segment: 0x" << std::hex << ph.vaddr
                                           << " - 0x" << (static_cast<uint64_t>(ph.vaddr) + static_cast<uint64_t>(ph.memsz))
                                           << " (filesz: 0x" << ph.filesz
                                           << ", memsz: 0x" << ph.memsz << ")"
@@ -2962,6 +2963,7 @@ void PS2Runtime::selectStateSlot(unsigned slot) noexcept
 void PS2Runtime::toggleFastForward()
 {
     m_fastForward = !m_fastForward;
+    ps2session::line("[game] fast forward %s", m_fastForward ? "on" : "off");
     hostclock::setSpeedPercent(unsigned(m_fastForward ? m_hostSettings.fastSpeed : m_hostSettings.speed));
     auto present = m_hostSettings.present;
     present.noWait = m_fastForward;
@@ -3008,6 +3010,23 @@ void PS2Runtime::applyHostSettings()
             SetWindowState(FLAG_VSYNC_HINT);
     }
 #endif
+    // For the log: the options as they are at the start, and again when one that matters changes.
+    static constexpr const char *kAspect[] = {"source", "tv", "wide", "fill", "ultrawide", "superwide"};
+    static constexpr const char *kSync[] = {"off", "fifo", "mailbox"};
+    static constexpr const char *kAntiAliasing[] = {"off", "fxaa", "smaa"};
+    char options[512];
+    std::snprintf(options, sizeof(options),
+                  "window %dx%d%s, monitor %.2f Hz, resolution %dx, aspect %s, vsync %s, anti-aliasing %s, fsr %s, texture filter %d, "
+                  "texture pack %s, texture dump %s, vu1 thread %s, speed %d%%, fast forward %d%%",
+                  next.width, next.height, next.fullscreen ? " fullscreen" : "", hostclock::monitorRate(), next.scale,
+                  kAspect[static_cast<unsigned>(next.present.aspect)], kSync[static_cast<unsigned>(next.present.sync)],
+                  kAntiAliasing[static_cast<unsigned>(next.present.antiAliasing)], next.present.fsr ? "on" : "off", next.textureFilter,
+                  next.textureReplace ? "on" : "off", next.textureDump ? "on" : "off", next.vuThread ? "on" : "off", next.speed, next.fastSpeed);
+    if (m_loggedOptions != options)
+    {
+        m_loggedOptions = options;
+        ps2session::line("[settings] %s", options);
+    }
     m_appliedHostSettings = next;
     m_settingsApplied = true;
 }
@@ -3149,10 +3168,14 @@ void PS2Runtime::run()
         nextSample = now + std::chrono::milliseconds(500);
     };
 
+    ps2session::watchGame(&m_debugPc, &m_debugRa, &m_hostVBlankCount);
+    if (m_gameIdentity && m_gameIdentity->crc32)
+        ps2session::line("[game] %s, crc %08x", m_gameIdentity->elfName.c_str(), *m_gameIdentity->crc32);
     m_saveStates->begin();
     std::thread gameThread([&]()
                            {
         ThreadNaming::SetCurrentThreadName("GameThread");
+        ps2session::protectThread();
         ps2stats::startProfiler();
         try
         {
@@ -3165,6 +3188,7 @@ void PS2Runtime::run()
         catch (const std::exception &e)
         {
             std::cerr << "Error during program execution: " << e.what() << std::endl;
+            ps2session::writeGameState();
         }
         catch (...)
         {
@@ -3222,7 +3246,6 @@ void PS2Runtime::run()
         if (hit(ActNextSlot))
         {
             m_stateSlot = (m_stateSlot + 1u) % SaveStateManager::Slots;
-            std::cout << "[save-state] Selected slot " << m_stateSlot + 1u << '\n';
             std::string said = "Slot " + std::to_string(m_stateSlot + 1u);
             const SaveStateManager::SlotInfo info = m_saveStates->slot(m_stateSlot);
             char when[40] = "";
@@ -3260,7 +3283,8 @@ void PS2Runtime::run()
         case Status::DiskError: message = "file operation failed"; notice = "The state could not be written"; break;
         }
         m_saveStateStatus = "Slot " + std::to_string(result->slot + 1) + ": " + message;
-        std::cout << "[save-state] Slot " << result->slot + 1u << ' ' << message << '\n';
+        ps2session::line("[save-state] Slot %u: %s", result->slot + 1u, message);
+        ps2session::gap();
         ps2host::setOverlayLanguage(m_hostSettings.language);
         ps2host::notify("Slot " + std::to_string(result->slot + 1) + " - " + ps2host::overlayText(notice));
     };
@@ -3301,6 +3325,7 @@ void PS2Runtime::run()
         reportStateResult();
         sampleProfile(false);
         updateStatusLines();
+        ps2session::poll(m_eeScheduler->hostPaused(), spu2AudioUnderruns());
         if (m_headless)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -3443,6 +3468,7 @@ void PS2Runtime::run()
     {
         gameThread.join();
     }
+    ps2session::watchGame(nullptr, nullptr, nullptr);
     m_memory.stopGraphicsThread();
     m_gs.stopCapture();
     sampleProfile(true);

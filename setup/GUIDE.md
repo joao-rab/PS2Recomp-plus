@@ -35,7 +35,7 @@ The logs are in `<game folder>\logs`. Read `report.md` first: it names the step 
 | generate C++ | `3-recompile.log` | unhandled instruction: often data read as code | profile (function map, stubs); fork if a real instruction is missing |
 | compile | `4-compile.log` | the recompiler wrote invalid C++, or a wrong function boundary | fork (`ps2xRecomp`) or profile |
 | link | `5-link.log` | undefined reference: missing stub or function not emitted | fork (runtime) or profile |
-| run | `log.txt` in the game folder | see below | both |
+| run | `logs/log.txt` in the game folder | see below | both |
 
 Change something, run again: steps whose input did not change are kept.
 
@@ -69,7 +69,7 @@ Change something, run again: steps whose input did not change are kept.
 
 ## When it builds but does not run
 
-Building proves little. Start the game, then search `log.txt` for `missing-target` (a jump to an address with no
+Building proves little. Start the game, then search `logs/log.txt` for `missing-target` (a jump to an address with no
 function), `Unimplemented PS2` (stub or syscall), `[Syscall TODO]`, `[function-table]` and `[IOP/RPC trace:unhandled]`.
 The setup copies these to the report on its next run. A black screen, wrong graphics or broken sound may leave nothing
 in the log: someone has to look at the game. Fix one cause at a time, the first one first.

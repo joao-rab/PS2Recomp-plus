@@ -62,7 +62,7 @@ namespace ps2_syscalls
             imr = runtime->memory().gs().imr;
         }
 
-        RUNTIME_LOG("PS2 GsGetIMR: Returning IMR=0x" << std::hex << imr
+        RUNTIME_DETAIL("PS2 GsGetIMR: Returning IMR=0x" << std::hex << imr
                                                      << " pc=0x" << ctx->pc
                                                      << " ra=0x" << getRegU32(ctx, 31)
                                                      << std::dec << std::endl);
@@ -84,7 +84,7 @@ namespace ps2_syscalls
             oldImr = runtime->memory().gs().imr;
             runtime->memory().gs().imr = newImr;
         }
-        RUNTIME_LOG("PS2 GsPutIMR: " << " new=0x" << newImr
+        RUNTIME_DETAIL("PS2 GsPutIMR: " << " new=0x" << newImr
                                      << " a0_64=0x" << GPR_U64(ctx, 4)
                                      << " a0_32=0x" << getRegU32(ctx, 4)
                                      << " a1_32=0x" << getRegU32(ctx, 5)

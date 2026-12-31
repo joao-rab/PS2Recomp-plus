@@ -2030,9 +2030,15 @@ void EeScheduler::processEvent(const EeEvent &event)
             GS &gs = m_runtime.gs();
             if (gs.packetsSetDisplay())
                 memory.syncGraphics();
-            if (ps2stats::enabled())
+            const bool readClock = ps2stats::enabled() || (m_vsyncTick & 63u) == 0u; // a system call
+            if (readClock)
                 ps2stats::gameCpuNs = ps2stats::threadCpuNs();
-            memory.queueGraphics([&gs, display = gs.displayState()] { gs.queueVBlank(display); }, true);
+            memory.queueGraphics([&gs, readClock, display = gs.displayState()]
+            {
+                gs.queueVBlank(display);
+                if (readClock && ps2stats::onGraphicsThread)
+                    ps2stats::graphicsCpuNs = ps2stats::threadCpuNs();
+            }, true);
             memory.updateGraphicsThread();
         }
         if ((m_vsyncTick & 1u) != 0u)

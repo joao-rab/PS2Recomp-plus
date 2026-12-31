@@ -831,7 +831,7 @@ namespace ps2_stubs
             setMcCommandResultLocked(kMcCmdChdir, result);
         }
 
-        RUNTIME_LOG("[MC] Chdir port=" << port << " '" << requestedDir
+        RUNTIME_DETAIL("[MC] Chdir port=" << port << " '" << requestedDir
                                        << "' -> result=" << result << " cwd='" << currentDir << "'");
         writeMcCString(rdram, currentDirAddr, currentDir);
         setReturnS32(ctx, 0);
@@ -1157,7 +1157,7 @@ namespace ps2_stubs
 
             setMcCommandResultLocked(kMcCmdGetDir, result);
         }
-        RUNTIME_LOG("[MC] GetDir port=" << port << " '" << rawPath
+        RUNTIME_DETAIL("[MC] GetDir port=" << port << " '" << rawPath
                                         << "' maxent=" << maxEntries << " -> result=" << result);
         setReturnS32(ctx, 0);
     }
@@ -1232,7 +1232,7 @@ namespace ps2_stubs
             }
         }
 
-        RUNTIME_LOG("[MC] GetInfo port=" << port << " type=" << cardType
+        RUNTIME_DETAIL("[MC] GetInfo port=" << port << " type=" << cardType
                                          << " free=" << freeBlocks << " format=" << format
                                          << " result=" << result);
         setReturnS32(ctx, 0);
@@ -1603,7 +1603,7 @@ namespace ps2_stubs
             return;
         }
 
-        RUNTIME_LOG("[MC] Sync cmd=" << cmd << " result=" << result);
+        RUNTIME_DETAIL("[MC] Sync cmd=" << cmd << " result=" << result);
 
         if (cmdPtr != 0u)
         {

@@ -26,6 +26,7 @@ namespace ps2stats
     inline std::atomic<uint64_t> gameCpuNs{0}, vuNs{0}, gifNs{0}, waitNs{0}, packets{0}, bytes{0}, batches{0};
     // With VU1 on its own thread: that thread's time, and the game thread's waits for it.
     inline std::atomic<uint64_t> graphicsCpuNs{0}, syncNs{0}, syncs{0};
+    inline std::atomic<uint64_t> gsCpuNs{0}; // the renderer's thread, for the log
     inline thread_local bool onGraphicsThread = false;
     inline std::atomic<bool> heavy{false}; // the game thread used most of the last interval's frames
     void startProfiler();                  // call on the game thread
