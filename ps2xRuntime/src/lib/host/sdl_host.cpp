@@ -8,6 +8,7 @@
 
 #include "host_shortcuts.h"
 #include "../host_clock.h"
+#include "../session_log.h"
 
 #include "host_menu.h"
 #if defined(PS2X_HAVE_SDL_MENU)
@@ -344,6 +345,16 @@ bool SdlHost::usePixelPresentation()
 
 bool SdlHost::pump()
 {
+    if (ps2session::graphicsAreLost())
+    {
+        SDL_SetWindowFullscreen(m_impl->window, false);
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "The graphics card stopped responding",
+                                 "The graphics driver stopped while drawing the game, so it has to close.\n\n"
+                                 "Update the graphics driver, or try another version of it, and lower the internal resolution.\n"
+                                 "If it happens again, please report it with the file logs/log.txt.",
+                                 m_impl->window);
+        return false;
+    }
     std::array<uint16_t, kPortCount> pressed{};
     std::array<bool, kPortCount> disconnected{};
     SDL_Event event{};

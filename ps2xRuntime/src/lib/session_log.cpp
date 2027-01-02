@@ -378,6 +378,19 @@ void ps2session::presenting(const PictureTimes &times)
     }
 }
 
+namespace
+{
+    std::atomic<bool> g_graphicsLost{false};
+}
+
+void ps2session::graphicsLost()
+{
+    if (!g_graphicsLost.exchange(true))
+        line("[vulkan-gs] The graphics card stopped answering (VK_ERROR_DEVICE_LOST): nothing more can be drawn");
+}
+
+bool ps2session::graphicsAreLost() { return g_graphicsLost.load(std::memory_order_relaxed); }
+
 void ps2session::pictureSkipped() { g_skipped.fetch_add(1, std::memory_order_relaxed); }
 
 void ps2session::poll(bool paused, uint64_t audioUnderruns)

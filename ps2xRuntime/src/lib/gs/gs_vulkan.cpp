@@ -924,7 +924,7 @@ void GSVulkanBackend::writeRegister(uint8_t address, uint64_t value)
 void GSVulkanBackend::queueVBlank(const GSPresentationRequest &request)
 {
     auto *impl = m_impl.get();
-    m_impl->enqueue({[impl, request] { impl->present(request); ps2stats::frame(); ps2session::presented(); }, 0u, true});
+    m_impl->enqueue({[impl, request] { impl->present(request); ps2stats::frame(); ps2session::presented(); if (Vulkan::is_device_lost()) ps2session::graphicsLost(); }, 0u, true});
 }
 
 void GSVulkanBackend::finish()
