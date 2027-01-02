@@ -301,6 +301,7 @@ public:
     [[nodiscard]] bool hostPaused() const noexcept { return m_hostPaused.load(std::memory_order_acquire); }
     void postEvent(EeEvent event);
     [[nodiscard]] bool checkpointDue(uint32_t cycles = kGeneratedCheckpointCycles) noexcept;
+    [[nodiscard]] bool checkDue(uint32_t cycles) noexcept; // the same, inline: see Kernel/EeSchedulerClock.h
     // Advances EE time and runs the IOP up to it immediately.
     void accountCycles(uint32_t cycles) noexcept;
     [[nodiscard]] bool isExecutingGuest() const noexcept;
@@ -415,6 +416,7 @@ private:
     void applyPendingPreemption();
     void processPendingEvents();
     void processDueDeadlines();
+    [[nodiscard]] bool deadlineDue() const noexcept;
     void processEvent(const EeEvent &event);
     void finishEventWaiters(EeEventFlag &flag, bool interruptSafe);
     [[nodiscard]] static bool eventCondition(uint32_t current, uint32_t requested, uint32_t mode);

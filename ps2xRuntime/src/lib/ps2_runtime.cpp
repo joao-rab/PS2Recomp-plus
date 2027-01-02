@@ -17,6 +17,7 @@
 #include "runtime/gs/gs_frontend.h"
 #include "runtime/gs/gs_cpu_backend.h"
 #include "runtime/ee_scheduler.h"
+#include "Kernel/EeSchedulerClock.h"
 #include "ThreadNaming.h"
 #include "Kernel/Stubs/Audio.h"
 #include "host/sdl_host.h"
@@ -1457,6 +1458,14 @@ const char *describeGuestBranchKind(PS2Runtime::GuestBranchKind kind)
     }
 }
 
+PS2Runtime::RecompiledFunction PS2Runtime::findFunction(uint32_t address)
+{
+    const RecompiledFunction function = resolveRecompiledFunction(address);
+    if (function)
+        pushDispatchPc(address);
+    return function;
+}
+
 PS2Runtime::RecompiledFunction PS2Runtime::lookupFunction(uint32_t address)
 {
     pushDispatchPc(address);
@@ -1677,7 +1686,7 @@ bool PS2Runtime::dispatchGuestBranch(uint8_t *rdram,
     // Every inter-function transfer is also a deterministic EE safe point.
     // Backward edges inside generated functions use eeCheckpointDue(), while
     // this charge bounds straight-line call chains that have no local loop.
-    if (m_eeScheduler && m_eeScheduler->checkpointDue(EeScheduler::kGuestDispatchCycles))
+    if (m_eeScheduler && m_eeScheduler->checkDue(EeScheduler::kGuestDispatchCycles))
     {
         return false;
     }
@@ -2826,7 +2835,7 @@ void PS2Runtime::postEeEvent(EeEvent event)
 
 bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
 {
-    return m_eeScheduler->checkpointDue(cycles);
+    return m_eeScheduler->checkDue(cycles);
 }
 
 [[noreturn]] void PS2Runtime::eeWaitVSyncTicks(uint32_t ticks, uint32_t resumePc)

@@ -2,6 +2,7 @@
 #include "../host_clock.h"
 #include "../ps2_cpu_stats.h"
 #include "runtime/ee_scheduler.h"
+#include "EeSchedulerClock.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -165,7 +166,8 @@ void EeScheduler::run()
 
     while (!m_stopRequested.load(std::memory_order_acquire))
     {
-        m_stateWake.exchange(false, std::memory_order_acq_rel);
+        if (m_stateWake.load(std::memory_order_acquire))
+            m_stateWake.exchange(false, std::memory_order_acq_rel);
         if (m_runtime.saveStates().machineJobPending())
             m_runtime.saveStates().service();
 
@@ -297,7 +299,8 @@ void EeScheduler::run()
             continue;
         }
 
-        if (!m_runtime.hasFunction(context.pc))
+        const PS2Runtime::RecompiledFunction function = m_runtime.findFunction(context.pc);
+        if (!function)
         {
             if (!running->invocations.empty())
             {
@@ -316,9 +319,8 @@ void EeScheduler::run()
             }
             continue;
         }
-        PS2Runtime::RecompiledFunction function = m_runtime.lookupFunction(context.pc);
 
-        if (checkpointDue(kGuestDispatchCycles))
+        if (checkDue(kGuestDispatchCycles))
         {
             continue;
         }
@@ -476,59 +478,13 @@ void EeScheduler::postEvent(EeEvent event)
 
 bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 {
-    advanceGuestCycles(cycles);
-    if (m_iopPendingEeCycles >= kIopBatchEeCycles)
-    {
-        flushIopCycles();
-    }
-
-    if (m_checkpointPending.load(std::memory_order_acquire) ||
-        m_stateWake.load(std::memory_order_acquire) || hostPaused() ||
-        m_stopRequested.load(std::memory_order_acquire))
-    {
-        return true;
-    }
-
-    const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
-    if (nextEventCycle != 0u && m_eeCycle >= nextEventCycle)
-    {
-        m_checkpointPending.store(true, std::memory_order_release);
-        return true;
-    }
-
-    if (m_eeCycle < m_sliceEndCycle)
-    {
-        return false;
-    }
-
-    const GuestThread *running = currentThread();
-    if (running != nullptr && hasReadyAtOrAbovePriority(running->currentPriority))
-    {
-        m_rescheduleRequested = true;
-        m_timeSliceExpired = true;
-        return true;
-    }
-
-    renewTimeSlice();
-    return false;
+    return checkDue(cycles);
 }
 
 void EeScheduler::accountCycles(uint32_t cycles) noexcept
 {
     advanceGuestCycles(cycles);
     flushIopCycles();
-}
-
-void EeScheduler::advanceGuestCycles(uint32_t cycles) noexcept
-{
-    const uint64_t elapsed = std::max<uint64_t>(1u, cycles);
-    m_eeCycle += elapsed;
-    m_pendingEeTimerInterrupts |= m_runtime.memory().advanceEeTimers(elapsed);
-    m_iopPendingEeCycles += elapsed;
-    if (m_pendingEeTimerInterrupts != 0u)
-    {
-        m_checkpointPending.store(true, std::memory_order_release);
-    }
 }
 
 void EeScheduler::flushIopCycles() noexcept
@@ -1890,6 +1846,13 @@ void EeScheduler::applyPendingPreemption()
 void EeScheduler::processPendingEvents()
 {
     assertExecutor();
+    // The game comes by here after nearly every function, nearly always with nothing to do. Whoever adds an event
+    // sets the flag afterwards, so one that arrives now is seen at the next checkpoint, as before.
+    if (!m_checkpointPending.load(std::memory_order_acquire) && m_pendingEeTimerInterrupts == 0u && !deadlineDue())
+    {
+        applyPendingPreemption();
+        return;
+    }
     processDueDeadlines();
     const uint32_t timerInterrupts = m_pendingEeTimerInterrupts;
     m_pendingEeTimerInterrupts = 0u;
@@ -1900,23 +1863,21 @@ void EeScheduler::processPendingEvents()
             dispatchIrq(false, 9u + timer);
         }
     }
-    std::deque<EeEvent> pending;
+    std::unique_lock lock(m_eventMutex);
+    if (!m_events.empty())
     {
-        std::lock_guard lock(m_eventMutex);
+        std::deque<EeEvent> pending;
         pending.swap(m_events);
+        lock.unlock();
+        for (const EeEvent &event : pending)
+            processEvent(event);
+        lock.lock();
     }
-    for (const EeEvent &event : pending)
     {
-        processEvent(event);
-    }
-
-    {
-        std::lock_guard lock(m_eventMutex);
-        const uint64_t nextEventCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
-        const bool cycleEventDue = nextEventCycle != 0u && m_eeCycle >= nextEventCycle;
-        const bool pendingWork = !m_events.empty() || cycleEventDue || m_stopRequested.load(std::memory_order_acquire);
+        const bool pendingWork = !m_events.empty() || deadlineDue() || m_stopRequested.load(std::memory_order_acquire);
         m_checkpointPending.store(pendingWork, std::memory_order_release);
     }
+    lock.unlock();
     applyPendingPreemption();
 }
 
@@ -1924,6 +1885,8 @@ void EeScheduler::processDueDeadlines()
 {
     for (;;)
     {
+        if (!deadlineDue())
+            return;
         std::vector<ScheduledEvent> due;
         std::chrono::steady_clock::time_point pacingDeadline{};
         {
