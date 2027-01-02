@@ -200,6 +200,7 @@ namespace ps2x::iop::detail
                 return;
             while (const auto dma = memory.takeDmaStart())
             {
+                ++dmaStarts;
                 pendingDmaInterrupts[dma->irq] = totalCycles + dma->delayCycles;
                 earliestDmaInterrupt = std::min(earliestDmaInterrupt, totalCycles + dma->delayCycles);
             }
@@ -617,6 +618,18 @@ namespace ps2x::iop::detail
             try
             {
                 const uint64_t target = totalCycles + cycles;
+                // Nine calls in ten find every thread asleep. The last look around told how long that lasts, and
+                // until then only the sound goes on, unless it raises an interrupt.
+                if (target <= idleUntil)
+                {
+                    const uint64_t before = dmaStarts;
+                    advanceSpu2();
+                    if (dmaStarts == before)
+                    {
+                        totalCycles = target;
+                        return;
+                    }
+                }
                 while (totalCycles < target)
                 {
                     advanceSpu2();
@@ -624,10 +637,11 @@ namespace ps2x::iop::detail
                     servicePendingGuestCallbacks();
                     timrman.serviceDue(totalCycles, *this);
                     vblank.serviceDue(totalCycles, *this);
+                    idleUntil = 0u;
                     IopThread *next = kernel.beginNextReady(totalCycles);
                     if (!next)
                     {
-                        uint64_t nextWake = kernel.nextWakeCycle(target);
+                        uint64_t nextWake = kernel.nextWakeCycle(UINT64_MAX);
                         for (const auto &[irq, completionCycle] : pendingDmaInterrupts)
                             nextWake = std::min(nextWake, completionCycle);
                         if (!pendingGuestCallbacks.empty())
@@ -637,11 +651,13 @@ namespace ps2x::iop::detail
                         // AutoDMA completions fall on SPU2 block boundaries; sleeping past them starves streams.
                         nextWake = std::min(nextWake, spu2Cycle + static_cast<uint64_t>(memory.spu2FramesUntilBlock()) * IopSpu2::kCyclesPerSample);
                         totalCycles = std::max(totalCycles + 1u, std::min(target, nextWake));
+                        idleUntil = nextWake;
                         continue;
                     }
                     const uint64_t before = totalCycles;
                     runCpu(next->cpu, static_cast<uint32_t>(std::min<uint64_t>(kDefaultSlice, target - totalCycles)));
                     kernel.endTimeslice(*next, kThreadReturnSentinel);
+                    idleUntil = 0u;
                     if (totalCycles == before)
                         ++totalCycles;
                 }
@@ -922,6 +938,16 @@ namespace ps2x::iop::detail
         uint64_t totalInstructions = 0;
         uint64_t eeCycleCarry = 0;
         uint64_t eeDueCycle = 0;
+        uint64_t idleUntil = 0; // no thread, timer or interrupt has anything to do before this cycle; 0 when not known
+        uint64_t dmaStarts = 0;
+
+        // Anything that comes in from the EE may wake a thread.
+        struct Disturb
+        {
+            Impl &impl;
+            explicit Disturb(Impl &i) : impl(i) { impl.idleUntil = 0u; }
+            ~Disturb() { impl.idleUntil = 0u; }
+        };
         CpuState *activeCpu = nullptr;
         std::string lastError;
         bool servicingDmaInterrupts = false;
@@ -932,7 +958,11 @@ namespace ps2x::iop::detail
         GuestCallback checkKelfPathCallback;
     };
 
-    void IopEmulator::state(StateArchive &a) { m_impl->state(a); }
+    void IopEmulator::state(StateArchive &a)
+    {
+        const Impl::Disturb disturb(*m_impl);
+        m_impl->state(a);
+    }
 
     IopEmulator::IopEmulator(IopHost &host)
         : m_impl(std::make_unique<Impl>(host))
@@ -943,21 +973,25 @@ namespace ps2x::iop::detail
 
     void IopEmulator::reset()
     {
+        const Impl::Disturb disturb(*m_impl);
         m_impl->reset();
     }
 
     ModuleLoadResult IopEmulator::loadModule(std::string_view path, const void *arguments, uint32_t argumentSize)
     {
+        const Impl::Disturb disturb(*m_impl);
         return m_impl->loadModule(path, arguments, argumentSize);
     }
 
     ModuleLoadResult IopEmulator::loadModuleBuffer(uint32_t guestAddress, const void *arguments, uint32_t argumentSize)
     {
+        const Impl::Disturb disturb(*m_impl);
         return m_impl->loadModuleBuffer(guestAddress, arguments, argumentSize);
     }
 
     bool IopEmulator::stopModule(int32_t moduleId, int32_t *result)
     {
+        const Impl::Disturb disturb(*m_impl);
         return m_impl->stopModule(moduleId, result);
     }
 
@@ -994,6 +1028,7 @@ namespace ps2x::iop::detail
 
     RpcResult IopEmulator::handleRpc(const RpcRequest &request)
     {
+        const Impl::Disturb disturb(*m_impl);
         return m_impl->handleRpc(request);
     }
 
@@ -1004,11 +1039,13 @@ namespace ps2x::iop::detail
 
     bool IopEmulator::handleSifCommand(const void *packet, size_t size)
     {
+        const Impl::Disturb disturb(*m_impl);
         return m_impl->handleSifCommand(packet, size);
     }
 
     void IopEmulator::onSifTransfer(const SifTransfer &transfer)
     {
+        const Impl::Disturb disturb(*m_impl);
         m_impl->rpc.onSifTransfer(transfer);
     }
 
