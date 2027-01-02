@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <emmintrin.h>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -29,6 +30,7 @@ public:
         {
             std::copy(initial.begin(), initial.end(), m_vram.begin());
             std::fill(m_known.begin(), m_known.end(), 0xFFu);
+            m_blockLanes.fill(AllLanes);
             m_pageKnown.fill(true);
         }
     }
@@ -36,6 +38,7 @@ public:
     void invalidate()
     {
         std::fill(m_known.begin(), m_known.end(), 0u);
+        m_blockLanes.fill(0u);
         m_pageKnown.fill(false);
         invalidate_clut();
         for (auto &version : m_pageVersion)
@@ -219,6 +222,20 @@ public:
         uint32_t m_widthBits = 0, m_heightBits = 0, m_blockUnits = 0, m_unitMask = 0, m_rowPages = 0;
     };
 
+    // The formats whose pixels fill their blocks, so that a whole block can be moved at once.
+    static bool blockSize(uint32_t psm, uint32_t &width, uint32_t &height)
+    {
+        using namespace ParallelGS;
+        switch (psm)
+        {
+        case PSMCT32: case PSMT8H: width = 8u; height = 8u; return true;
+        case PSMCT16: case PSMCT16S: width = 16u; height = 8u; return true;
+        case PSMT8: width = 16u; height = 16u; return true;
+        case PSMT4: width = 32u; height = 16u; return true;
+        default: return false;
+        }
+    }
+
     std::optional<uint32_t> texel(const Address &address, uint32_t x, uint32_t y) const
     {
         return read(location(address, x, y));
@@ -226,8 +243,7 @@ public:
 
     std::span<const uint8_t> block(uint32_t address) const
     {
-        const auto known = std::span<const uint8_t>(m_known).subspan(address, BlockBytes);
-        if (std::any_of(known.begin(), known.end(), [](uint8_t byte) { return byte != 0xFFu; }))
+        if (!allKnown(address, BlockBytes))
             return {};
         return std::span<const uint8_t>(m_vram).subspan(address, BlockBytes);
     }
@@ -240,7 +256,15 @@ public:
         auto &cached = m_pageHash[page];
         if (!cached.valid || cached.version != m_pageVersion[page])
         {
-            const uint64_t known = XXH3_64bits(m_known.data() + size_t(page) * PageBytes, PageBytes);
+            static const uint64_t whole = []
+            {
+                const std::vector<uint8_t> bytes(PageBytes, 0xFFu);
+                return XXH3_64bits(bytes.data(), PageBytes);
+            }();
+            const auto lanes = m_blockLanes.begin() + page * PageBlocks;
+            const uint64_t known = std::all_of(lanes, lanes + PageBlocks, [](uint8_t l) { return l == AllLanes; })
+                                       ? whole
+                                       : XXH3_64bits(m_known.data() + size_t(page) * PageBytes, PageBytes);
             cached = {true, m_pageVersion[page],
                       XXH3_64bits_withSeed(m_vram.data() + size_t(page) * PageBytes, PageBytes, known)};
         }
@@ -275,7 +299,7 @@ public:
         const Address address(psm, base, stride);
         PageSet touched{};
         if (address.tabled())
-            uploadTabled(input, address, x, y, width, height, touched);
+            uploadRect(input, address, x, y, width, height, touched);
         else
         {
             size_t pixel = 0;
@@ -330,6 +354,23 @@ public:
 
         const Address source(spsm, sbp, sbw), target(dpsm, dbp, dbw);
         PageSet touched{};
+        if (copyBlocks(source, sx, sy, target, dx, dy, width, height, touched))
+        {
+            markUpdated(touched);
+            return;
+        }
+        touched = {};
+        if (source.tabled())
+        {
+            if (!readRect(source, sx, sy, width, height))
+            {
+                gpu_write(dest);
+                return;
+            }
+            uploadRect(m_copy.data(), target, dx, dy, width, height, touched);
+            markUpdated(touched);
+            return;
+        }
         for (uint32_t y = 0; y < height; ++y)
             for (uint32_t x = 0; x < width; ++x)
             {
@@ -357,6 +398,7 @@ public:
             m_pageKnown[page] = false;
             ++m_pageVersion[page];
             std::memset(m_known.data() + page * PageBytes, 0u, PageBytes);
+            std::memset(m_blockLanes.data() + page * PageBlocks, 0u, PageBlocks);
         });
     }
 
@@ -387,14 +429,17 @@ public:
         }
 
         const uint32_t base = (tex0 >> 37u) & 0x3FFFu;
-        const Address address(psm, base, uint32_t(linear ? texclut & 63u : 1u));
+        if (!linear)
+        {
+            loadPalette(psm, base, start, count == 256u ? start : 0u, std::min(count, limit - start));
+            hashPalette();
+            return;
+        }
+        const Address address(psm, base, uint32_t(texclut & 63u));
         for (uint32_t i = 0; i < std::min(count, limit - start); ++i)
         {
-            const uint32_t readIndex = !linear && count == 256u ? i + start : i;
-            const uint32_t column = linear ? uint32_t((texclut >> 6u) & 63u) * 16u + i
-                                          : (readIndex & 7u) | ((readIndex & 16u) >> 1u);
-            const uint32_t row = linear ? uint32_t((texclut >> 12u) & 1023u)
-                                       : ((readIndex >> 3u) & 1u) | ((readIndex >> 4u) & 14u);
+            const uint32_t column = uint32_t((texclut >> 6u) & 63u) * 16u + i;
+            const uint32_t row = uint32_t((texclut >> 12u) & 1023u);
             const uint32_t at = start + i;
             const auto color = texel(address, column, row);
             m_paletteKnown[at] = color.has_value();
@@ -467,8 +512,7 @@ public:
         const uint64_t key = XXH3_64bits(m_key.data(), m_key.size() * sizeof(uint64_t));
         if (const auto found = m_byContent.find(key); found != m_byContent.end())
             return entry.result = found->second;
-        Versions read;
-        entry.result = measure(tex0, 1u << tw, 1u << th, entries != 0u, read);
+        entry.result = measure(tex0, 1u << tw, 1u << th, entries != 0u);
         if (m_byContent.size() >= 8192u)
             m_byContent.clear();
         m_byContent.emplace(key, entry.result);
@@ -485,6 +529,8 @@ public:
 
 private:
     using PageSet = std::array<bool, Pages>;
+    static constexpr uint32_t PageBlocks = PageBytes / BlockBytes;
+    static constexpr uint8_t AllLanes = 15u, TopLane = 8u;
     using Versions = std::vector<std::pair<uint32_t, uint64_t>>;
 
     // The palette is told apart by what it holds: games load the same one again before nearly every draw.
@@ -545,6 +591,294 @@ private:
             std::memcpy(m_vram.data() + at.byte, &pixel, at.size);
         for (uint32_t i = 0; i < at.size; ++i)
             m_known[at.byte + i] |= at.mask;
+    }
+
+    bool allKnown(uint32_t address, uint32_t size) const
+    {
+        if (size == BlockBytes && m_blockLanes[address / BlockBytes] == AllLanes)
+            return true;
+        const uint8_t *known = m_known.data() + address;
+        __m128i all = _mm_set1_epi8(-1);
+        for (uint32_t i = 0; i < size; i += 16u)
+            all = _mm_and_si128(all, _mm_loadu_si128(reinterpret_cast<const __m128i *>(known + i)));
+        return _mm_movemask_epi8(_mm_cmpeq_epi8(all, _mm_set1_epi8(-1))) == 0xFFFF;
+    }
+
+    // Where the pixels of a block come from, in the order the block holds them: y * Width + x.
+    template <uint32_t Psm, uint32_t Width, uint32_t Height>
+    static const std::array<uint16_t, Width * Height> &blockOrder()
+    {
+        static const auto order = []
+        {
+            std::array<uint16_t, Width * Height> result{};
+            for (uint32_t y = 0; y < Height; ++y)
+                for (uint32_t x = 0; x < Width; ++x)
+                    result[ParallelGS::swizzle_PS2(x, y, 0, 1, Psm, VramBytes - 1u)] =
+                        static_cast<uint16_t>(y * Width + x);
+            return result;
+        }();
+        return order;
+    }
+
+    template <uint32_t Psm>
+    static void blockOf16(uint8_t *out, const uint8_t *input, size_t pitch)
+    {
+        uint8_t rows[256];
+        for (uint32_t y = 0; y < 8u; ++y)
+            std::memcpy(rows + y * 32u, input + y * pitch, 32u);
+        const auto &order = blockOrder<Psm, 16, 8>();
+        for (uint32_t i = 0; i < 128u; ++i)
+            std::memcpy(out + i * 2u, rows + order[i] * 2u, 2u);
+    }
+
+    // Textures and screens are sent in whole blocks, or nearly: the rows that fill blocks go block by block, and
+    // the rest pixel by pixel.
+    void uploadRect(const uint8_t *input, const Address &address, uint32_t x, uint32_t y, uint32_t width,
+                    uint32_t height, PageSet &touched)
+    {
+        uint32_t bw = 0, bh = 0;
+        const uint32_t first = blockSize(address.psm(), bw, bh) ? (bh - (y & (bh - 1u))) & (bh - 1u) : height;
+        if (!bw || ((x | width) & (bw - 1u)) || x + width > 2048u || y + height > 2048u || first + bh > height)
+        {
+            uploadTabled(input, address, x, y, width, height, touched);
+            return;
+        }
+        const uint32_t middle = (height - first) & ~(bh - 1u), last = height - first - middle;
+        const size_t pitch = size_t(width) * transferBits(address.psm()) / 8u;
+        if (first)
+            uploadTabled(input, address, x, y, width, first, touched);
+        uploadBlocks(input + first * pitch, address, x, y + first, width, middle, touched);
+        if (last)
+            uploadTabled(input + (first + middle) * pitch, address, x, y + first + middle, width, last, touched);
+    }
+
+    void uploadBlocks(const uint8_t *input, const Address &address, uint32_t x, uint32_t y, uint32_t width,
+                      uint32_t height, PageSet &touched)
+    {
+        using namespace ParallelGS;
+        uint32_t bw = 0, bh = 0;
+        blockSize(address.psm(), bw, bh);
+        const uint32_t psm = address.psm();
+        const size_t pitch = size_t(width) * transferBits(psm) / 8u, across = size_t(bw) * transferBits(psm) / 8u;
+        for (uint32_t row = 0; row < height; row += bh)
+            for (uint32_t col = 0, n = 0; col < width; col += bw, ++n)
+            {
+                const uint32_t at = location(address, x + col, y + row).byte & ~(BlockBytes - 1u);
+                const uint8_t *from = input + row * pitch + n * across;
+                uint8_t *out = m_vram.data() + at, *known = m_known.data() + at;
+                touched[at / PageBytes] = true;
+                uint8_t &lanes = m_blockLanes[at / BlockBytes];
+                if (psm == PSMT8H)
+                {
+                    blockT8H(out, from, pitch);
+                    if (!(lanes & TopLane))
+                        for (uint32_t i = 3; i < BlockBytes; i += 4u)
+                            known[i] = 0xFFu;
+                    lanes |= TopLane;
+                    continue;
+                }
+                if (lanes != AllLanes)
+                    std::memset(known, 0xFF, BlockBytes);
+                lanes = AllLanes;
+                switch (psm)
+                {
+                case PSMCT32: blockOf32(out, from, pitch); break;
+                case PSMCT16: blockOf16<PSMCT16>(out, from, pitch); break;
+                case PSMCT16S: blockOf16<PSMCT16S>(out, from, pitch); break;
+                case PSMT8:
+                {
+                    uint8_t rows[256];
+                    for (uint32_t i = 0; i < 16u; ++i)
+                        std::memcpy(rows + i * 16u, from + i * pitch, 16u);
+                    const auto &order = blockOrder<PSMT8, 16, 16>();
+                    for (uint32_t i = 0; i < 256u; ++i)
+                        out[i] = rows[order[i]];
+                    break;
+                }
+                default: // PSMT4
+                {
+                    uint8_t rows[512];
+                    const __m128i low = _mm_set1_epi8(15);
+                    for (uint32_t i = 0; i < 16u; ++i)
+                    {
+                        const __m128i line = _mm_loadu_si128(reinterpret_cast<const __m128i *>(from + i * pitch));
+                        const __m128i even = _mm_and_si128(line, low), odd = _mm_and_si128(_mm_srli_epi16(line, 4), low);
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(rows + i * 32u), _mm_unpacklo_epi8(even, odd));
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(rows + i * 32u + 16u), _mm_unpackhi_epi8(even, odd));
+                    }
+                    const auto &order = blockOrder<PSMT4, 32, 16>();
+                    for (uint32_t i = 0; i < 256u; ++i)
+                        out[i] = static_cast<uint8_t>(rows[order[i * 2u]] | (rows[order[i * 2u + 1u]] << 4u));
+                    break;
+                }
+                }
+            }
+    }
+
+    // Two rows of a 32-bit block lie interleaved, two pixels of one and two of the other.
+    static void blockOf32(uint8_t *out, const uint8_t *input, size_t pitch)
+    {
+        auto *to = reinterpret_cast<__m128i *>(out);
+        for (uint32_t row = 0; row < 8u; row += 2u, to += 4)
+        {
+            const auto *a = reinterpret_cast<const __m128i *>(input + row * pitch);
+            const auto *b = reinterpret_cast<const __m128i *>(input + (row + 1u) * pitch);
+            const __m128i a0 = _mm_loadu_si128(a), a1 = _mm_loadu_si128(a + 1);
+            const __m128i b0 = _mm_loadu_si128(b), b1 = _mm_loadu_si128(b + 1);
+            _mm_storeu_si128(to, _mm_unpacklo_epi64(a0, b0));
+            _mm_storeu_si128(to + 1, _mm_unpackhi_epi64(a0, b0));
+            _mm_storeu_si128(to + 2, _mm_unpacklo_epi64(a1, b1));
+            _mm_storeu_si128(to + 3, _mm_unpackhi_epi64(a1, b1));
+        }
+    }
+
+    // The same order, with each pixel in the top byte of a word whose other bytes stay.
+    static void blockT8H(uint8_t *out, const uint8_t *input, size_t pitch)
+    {
+        const __m128i zero = _mm_setzero_si128(), top = _mm_set1_epi32(int(0xFF000000u));
+        for (uint32_t row = 0; row < 8u; row += 2u)
+        {
+            const __m128i a = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(input + row * pitch));
+            const __m128i b = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(input + (row + 1u) * pitch));
+            const __m128i pixels = _mm_unpacklo_epi16(a, b);
+            const __m128i low = _mm_unpacklo_epi8(zero, pixels), high = _mm_unpackhi_epi8(zero, pixels);
+            const __m128i words[4] = {_mm_unpacklo_epi16(zero, low), _mm_unpackhi_epi16(zero, low),
+                                      _mm_unpacklo_epi16(zero, high), _mm_unpackhi_epi16(zero, high)};
+            for (const __m128i &word : words)
+            {
+                auto *to = reinterpret_cast<__m128i *>(out);
+                _mm_storeu_si128(to, _mm_or_si128(_mm_andnot_si128(top, _mm_loadu_si128(to)), word));
+                out += 16;
+            }
+        }
+    }
+
+    // False when the copy is not one of whole blocks, or when part of the source is unknown.
+    bool copyBlocks(const Address &source, uint32_t sx, uint32_t sy, const Address &target, uint32_t dx, uint32_t dy,
+                    uint32_t width, uint32_t height, PageSet &touched)
+    {
+        uint32_t bw = 0, bh = 0;
+        if (source.psm() == ParallelGS::PSMT8H || !blockSize(source.psm(), bw, bh) ||
+            ((sx | dx | width) & (bw - 1u)) || ((sy | dy | height) & (bh - 1u)))
+            return false;
+        for (uint32_t y = 0; y < height; y += bh)
+            for (uint32_t x = 0; x < width; x += bw)
+            {
+                const uint32_t from = location(source, sx + x, sy + y).byte & ~(BlockBytes - 1u);
+                const uint32_t to = location(target, dx + x, dy + y).byte & ~(BlockBytes - 1u);
+                if (!allKnown(from, BlockBytes))
+                    return false;
+                m_pageKnown[to / PageBytes] = true; // as in the loop per pixel
+                std::memcpy(m_vram.data() + to, m_vram.data() + from, BlockBytes);
+                std::memset(m_known.data() + to, 0xFF, BlockBytes);
+                m_blockLanes[to / BlockBytes] = AllLanes;
+                touched[to / PageBytes] = true;
+            }
+        return true;
+    }
+
+    // A rectangle as a transfer would send it, in m_copy. False when part of it is unknown.
+    bool readRect(const Address &address, uint32_t x, uint32_t y, uint32_t width, uint32_t height)
+    {
+        using namespace ParallelGS;
+        const uint32_t bits = transferBits(address.psm());
+        m_copy.assign((size_t(width) * height * bits + 7u) / 8u, 0u);
+        uint8_t *out = m_copy.data();
+        const uint8_t *vram = m_vram.data(), *known = m_known.data();
+        uint32_t missing = 0;
+        const auto whole = [&](uint32_t unitBytes, auto bytes)
+        {
+            address.forEach(x, y, width, height, [&](uint32_t unit, size_t i)
+            {
+                const size_t at = size_t(unit) * unitBytes;
+                uint32_t mask = 0;
+                std::memcpy(&mask, known + at, bytes);
+                missing |= mask ^ uint32_t((1ull << (bytes * 8u)) - 1u);
+                std::memcpy(out + i * bytes, vram + at, bytes);
+            });
+        };
+        const auto nibble = [&](size_t i, uint32_t value) { out[i / 2u] |= uint8_t(value << ((i & 1u) * 4u)); };
+        const auto top = [&](uint32_t shift)
+        {
+            address.forEach(x, y, width, height, [&](uint32_t unit, size_t i)
+            {
+                const size_t at = size_t(unit) * 4u + 3u;
+                missing |= ~(uint32_t(known[at]) >> shift) & 15u;
+                nibble(i, (vram[at] >> shift) & 15u);
+            });
+        };
+        switch (address.psm())
+        {
+        case PSMCT32: whole(4u, std::integral_constant<size_t, 4>{}); break;
+        case PSMCT24: whole(4u, std::integral_constant<size_t, 3>{}); break;
+        case PSMCT16: case PSMCT16S: whole(2u, std::integral_constant<size_t, 2>{}); break;
+        case PSMT8: whole(1u, std::integral_constant<size_t, 1>{}); break;
+        case PSMT8H:
+            address.forEach(x, y, width, height, [&](uint32_t unit, size_t i)
+            {
+                const size_t at = size_t(unit) * 4u + 3u;
+                missing |= known[at] ^ 0xFFu;
+                out[i] = vram[at];
+            });
+            break;
+        case PSMT4HL: top(0u); break;
+        case PSMT4HH: top(4u); break;
+        default: // PSMT4
+            address.forEach(x, y, width, height, [&](uint32_t unit, size_t i)
+            {
+                const uint32_t shift = (unit & 1u) * 4u;
+                missing |= ~(uint32_t(known[unit / 2u]) >> shift) & 15u;
+                nibble(i, (vram[unit / 2u] >> shift) & 15u);
+            });
+            break;
+        }
+        return !missing;
+    }
+
+    // A palette in the arrangement nearly all games use (CSM1): the places of its colors never change.
+    template <uint32_t Psm>
+    static const std::array<uint16_t, 512> &paletteOrder()
+    {
+        static const auto order = []
+        {
+            std::array<uint16_t, 512> result{};
+            const Address address(Psm, 0, 1);
+            for (uint32_t i = 0; i < 512u; ++i)
+                result[i] = static_cast<uint16_t>(
+                    address.units((i & 7u) | ((i & 16u) >> 1u), ((i >> 3u) & 1u) | ((i >> 4u) & 14u)));
+            return result;
+        }();
+        return order;
+    }
+
+    void loadPalette(uint32_t psm, uint32_t base, uint32_t start, uint32_t first, uint32_t count)
+    {
+        using namespace ParallelGS;
+        const auto load = [&](const std::array<uint16_t, 512> &order, uint32_t bytes)
+        {
+            const uint32_t block = base * BlockBytes;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const uint32_t at = (block + order[first + i] * bytes) & (VramBytes - 1u), to = start + i;
+                uint32_t color = 0, known = bytes == 4u ? 0u : 0xFFFF0000u;
+                std::memcpy(&color, m_vram.data() + at, bytes);
+                std::memcpy(&known, m_known.data() + at, bytes);
+                const bool whole = known == 0xFFFFFFFFu;
+                m_paletteKnown[to] = whole;
+                m_palette[to] = whole ? static_cast<uint16_t>(color) : m_palette[to];
+                if (bytes == 4u)
+                {
+                    m_paletteKnown[to + 256u] = whole;
+                    m_palette[to + 256u] = whole ? static_cast<uint16_t>(color >> 16u) : m_palette[to + 256u];
+                }
+            }
+        };
+        if (psm == PSMCT32)
+            load(paletteOrder<PSMCT32>(), 4u);
+        else if (psm == PSMCT16)
+            load(paletteOrder<PSMCT16>(), 2u);
+        else
+            load(paletteOrder<PSMCT16S>(), 2u);
     }
 
     // Menus send whole screens every frame: one loop per format, nothing decided per pixel.
@@ -620,7 +954,7 @@ private:
     }
 
     std::shared_ptr<const ParallelGS::TextureOpacity> measure(uint64_t tex0, uint32_t width, uint32_t height,
-                                                              bool paletted, Versions &versions) const
+                                                              bool paletted) const
     {
         const uint32_t psm = (tex0 >> 20u) & 63u;
         const Address address(psm, tex0 & 0x3FFFu, (tex0 >> 14u) & 63u);
@@ -630,37 +964,54 @@ private:
         result->rows = rows;
         result->lo.assign(size_t(cols) * rows, 0xFFu);
         result->hi.assign(size_t(cols) * rows, 0u);
-        PageSet seen{};
-        for (uint32_t y = 0; y < height; ++y)
-            for (uint32_t x = 0; x < width; ++x)
+        // What each texel stands for: an alpha, or 256 for a palette entry that is not known.
+        std::array<uint16_t, 256> alphas;
+        for (uint32_t i = 0; i < 256u; ++i)
+        {
+            const auto color = paletted ? paletteColor(tex0, 0, i) : std::optional<uint32_t>(i << 24u);
+            alphas[i] = static_cast<uint16_t>(color ? *color >> 24u : 256u);
+        }
+        const uint8_t *vram = m_vram.data(), *known = m_known.data();
+        const uint32_t perCell = width / cols;
+        uint32_t missing = 0, unknown = 0;
+        // One loop per format: where the byte of a texel is, and which bits of it.
+        const auto run = [&](auto place)
+        {
+            for (uint32_t y = 0; y < height && !missing && !(unknown & 256u); ++y)
             {
-                auto at = location(address, x, y);
-                if (!paletted)
+                const size_t cells = size_t(y * rows / height) * cols;
+                uint8_t *lo = result->lo.data() + cells, *hi = result->hi.data() + cells;
+                uint32_t low = 255u, high = 0u;
+                address.forEach(0, y, width, 1u, [&](uint32_t unit, size_t x)
                 {
-                    at.byte += 3u;
-                    at.size = 1u;
-                }
-                const uint32_t page = at.byte / PageBytes;
-                if (!seen[page])
-                {
-                    seen[page] = true;
-                    versions.emplace_back(page, pageVersion(page));
-                }
-                auto value = read(at);
-                if (!value)
-                    return nullptr;
-                if (paletted)
-                {
-                    value = paletteColor(tex0, 0, *value);
-                    if (!value)
-                        return nullptr;
-                    *value >>= 24u;
-                }
-                const auto alpha = static_cast<uint8_t>(*value);
-                const size_t cell = size_t(y * rows / height) * cols + (x * cols / width);
-                result->lo[cell] = std::min(result->lo[cell], alpha);
-                result->hi[cell] = std::max(result->hi[cell], alpha);
+                    const auto [at, shift, mask] = place(unit);
+                    missing |= ~(uint32_t(known[at]) >> shift) & mask;
+                    const uint32_t alpha = alphas[(vram[at] >> shift) & mask];
+                    unknown |= alpha;
+                    low = std::min(low, alpha);
+                    high = std::max(high, alpha);
+                    if ((x + 1u) % perCell == 0u)
+                    {
+                        const size_t cell = x / perCell;
+                        lo[cell] = std::min(lo[cell], static_cast<uint8_t>(low));
+                        hi[cell] = std::max(hi[cell], static_cast<uint8_t>(high));
+                        low = 255u;
+                        high = 0u;
+                    }
+                });
             }
+        };
+        struct Place { uint32_t at, shift, mask; };
+        switch (psm)
+        {
+        case ParallelGS::PSMT8: run([](uint32_t u) { return Place{u, 0u, 255u}; }); break;
+        case ParallelGS::PSMT4: run([](uint32_t u) { return Place{u / 2u, (u & 1u) * 4u, 15u}; }); break;
+        case ParallelGS::PSMT4HL: run([](uint32_t u) { return Place{u * 4u + 3u, 0u, 15u}; }); break;
+        case ParallelGS::PSMT4HH: run([](uint32_t u) { return Place{u * 4u + 3u, 4u, 15u}; }); break;
+        default: run([](uint32_t u) { return Place{u * 4u + 3u, 0u, 255u}; }); break; // PSMT8H and PSMCT32
+        }
+        if (missing || (unknown & 256u))
+            return nullptr;
         result->sum();
         return result;
     }
@@ -670,6 +1021,10 @@ private:
     std::array<uint64_t, Pages> m_pageVersion{};
     std::array<uint16_t, 512> m_palette{};
     std::array<bool, 512> m_paletteKnown{};
+    // Blocks whose bytes are all known, one bit for each byte of a 32-bit word. A clear bit says nothing: only
+    // transfers of whole blocks set them.
+    std::array<uint8_t, VramBytes / BlockBytes> m_blockLanes{};
+    std::vector<uint8_t> m_copy;
     uint64_t m_paletteVersion = 0;
     bool m_proveOpacity;
     std::unordered_map<uint64_t, CacheEntry> m_opacity;

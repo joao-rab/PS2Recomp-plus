@@ -21,7 +21,8 @@ struct GSDrawInfo
     mutable bool singleSample = false;
 };
 
-// True leaves the primitive out. Called for every primitive on the renderer's thread (Vulkan only).
+// True leaves the primitive out. Called on the renderer's thread (Vulkan only) for the first primitive of each picture
+// and whenever one of the values above changes; the answer holds for the primitives that follow.
 using GSDrawFilter = std::function<bool(const GSDrawInfo &)>;
 
 struct GSGameImage

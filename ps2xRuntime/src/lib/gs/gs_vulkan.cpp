@@ -175,6 +175,9 @@ struct GSVulkanBackend::Impl
     int scale = 1;
     int textureFilter = 0;
     GSDrawFilter drawFilter;
+    // The state the filter was last asked about, and its answer, which holds until the state changes.
+    std::array<uint64_t, 5> filteredState{};
+    bool filterAsked = false, filterAnswer = false;
     bool fogDisabled = false;
     std::shared_ptr<GSTextureProvider> textureProvider;
     ps2host::Presentation presentation;
@@ -463,6 +466,11 @@ struct GSVulkanBackend::Impl
     static bool filterDraw(void *user, const RegisterState &r)
     {
         const auto &c = r.ctx[r.prim.desc.CTXT];
+        auto *impl = static_cast<Impl *>(user);
+        const std::array<uint64_t, 5> state{uint64_t(r.prim.desc.TME) | uint64_t(r.prim.desc.ABE) << 1u,
+                                            c.frame.bits, c.tex0.bits, c.alpha.bits, c.test.bits};
+        if (impl->filterAsked && state == impl->filteredState)
+            return impl->filterAnswer;
         GSDrawInfo info{};
         info.textured = r.prim.desc.TME != 0;
         info.blend = r.prim.desc.ABE != 0;
@@ -477,10 +485,12 @@ struct GSVulkanBackend::Impl
         info.th = uint32_t(c.tex0.desc.TH);
         info.alpha = uint32_t(c.alpha.bits) & 0xffu;
         info.test = uint32_t(c.test.bits) & 0xfffffu;
-        auto *impl = static_cast<Impl *>(user);
         const bool skip = impl->drawFilter(info);
         if (info.singleSample)
             impl->gs.mark_single_sample_target(info.fbp, info.fbw);
+        impl->filteredState = state;
+        impl->filterAsked = true;
+        impl->filterAnswer = skip;
         return skip;
     }
 
@@ -501,6 +511,7 @@ struct GSVulkanBackend::Impl
 
     bool scanout(const GSPresentationRequest &request, Frame &out)
     {
+        filterAsked = false;
         gs.flush();
         auto &regs = gs.get_priv_register_state();
         const auto put = [](void *dst, uint64_t value) { std::memcpy(dst, &value, sizeof(value)); };
@@ -958,6 +969,7 @@ void GSVulkanBackend::setDrawFilter(GSDrawFilter filter)
     impl->enqueue({[impl, filter = std::move(filter)]
     {
         impl->drawFilter = filter;
+        impl->filterAsked = false;
         impl->gs.set_draw_filter(impl->drawFilter ? &Impl::filterDraw : nullptr, impl);
     }});
 }
