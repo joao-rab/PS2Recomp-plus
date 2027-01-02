@@ -31,8 +31,6 @@ namespace ps2session
         std::chrono::nanoseconds place, gpu, image, screen, draw, give;
     };
     void presenting(const PictureTimes &times);
-    void graphicsLost();                                 // the graphics card stopped answering: no more pictures
-    bool graphicsAreLost();
     void pictureSkipped();                               // left out so that the queue in front of the monitor empties
     void gap();                                          // the next frame may take long and says nothing about speed
     void poll(bool paused, uint64_t audioUnderruns);     // often, on the window's thread

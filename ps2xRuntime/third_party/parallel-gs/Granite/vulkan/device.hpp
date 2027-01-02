@@ -75,9 +75,6 @@ struct TaskGroup;
 
 namespace Vulkan
 {
-// True once the driver gave up on the GPU. Nothing is drawn after that.
-bool is_device_lost();
-
 enum class SwapchainRenderPass
 {
 	ColorOnly,

@@ -1062,17 +1062,6 @@ bool Context::create_device(VkPhysicalDevice gpu_, VkSurfaceKHR surface,
 
 	LOGI("Using Vulkan GPU: %s\n", gpu_props.deviceName);
 
-	// NVIDIA drivers from 610 on offer descriptor heaps, and lose the device with them in several programs.
-	// PS2X_VK_DESCRIPTORS=heap, buffer or sets picks the way by hand.
-	{
-		const auto descriptors = Util::get_environment_string("PS2X_VK_DESCRIPTORS", "");
-		if (descriptors == "buffer" || descriptors == "sets" ||
-		    (descriptors != "heap" && gpu_props.vendorID == VENDOR_ID_NVIDIA))
-			flags &= ~CONTEXT_CREATION_ENABLE_DESCRIPTOR_HEAP_BIT;
-		if (descriptors == "sets")
-			flags &= ~CONTEXT_CREATION_ENABLE_DESCRIPTOR_BUFFER_BIT;
-	}
-
 	// FFmpeg integration requires Vulkan 1.3 core for physical device.
 	uint32_t minimum_api_version = (flags & video_context_flags) ? VK_API_VERSION_1_3 : VK_API_VERSION_1_1;
 	if (ext.device_api_core_version < minimum_api_version && (flags & video_context_flags) != 0)

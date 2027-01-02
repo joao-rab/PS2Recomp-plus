@@ -33,7 +33,6 @@
 #include "quirks.hpp"
 #include "timer.hpp"
 #include <algorithm>
-#include <atomic>
 #include <string.h>
 #include <stdlib.h>
 
@@ -64,20 +63,6 @@ using namespace Util;
 
 namespace Vulkan
 {
-static std::atomic_bool device_was_lost{false};
-
-bool is_device_lost()
-{
-	return device_was_lost.load(std::memory_order_relaxed);
-}
-
-// Every submission fails once the device is lost: the first one says it all.
-static void report_submit_failure(VkResult result)
-{
-	if (result != VK_ERROR_DEVICE_LOST || !device_was_lost.exchange(true))
-		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
-}
-
 static constexpr VkImageUsageFlags image_usage_video_flags =
 		VK_IMAGE_USAGE_VIDEO_ENCODE_DPB_BIT_KHR |
 		VK_IMAGE_USAGE_VIDEO_ENCODE_SRC_BIT_KHR |
@@ -1500,7 +1485,7 @@ void Device::submit_empty_inner(QueueIndices physical_type, InternalFence *fence
 	emit_implicit_sync_to_queues(physical_type);
 
 	if (result != VK_SUCCESS)
-		report_submit_failure(result);
+		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
 
 	if (result == VK_ERROR_DEVICE_LOST)
 		managers.breadcrumbs.notify_device_hung();
@@ -1920,7 +1905,7 @@ void Device::submit_queue(QueueIndices physical_type, InternalFence *fence,
 	register_time_interval_nolock("CPU", std::move(start_ts), std::move(end_ts), "submit");
 
 	if (result != VK_SUCCESS)
-		report_submit_failure(result);
+		LOGE("vkQueueSubmit2 failed (code: %d).\n", int(result));
 
 	if (result == VK_ERROR_DEVICE_LOST)
 		managers.breadcrumbs.notify_device_hung();
