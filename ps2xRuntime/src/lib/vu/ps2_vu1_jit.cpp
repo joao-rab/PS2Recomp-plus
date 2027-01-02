@@ -87,8 +87,10 @@ namespace
 
     struct alignas(32) Pool
     {
-        uint32_t maxPos[4], maxNeg[4], sign[4], absm[4], ones[4], k23[4], clipMin[4], vf0[4], one[4], two31[4];
+        uint32_t maxPos[4], maxNeg[4], sign[4], absm[4], exponent[4], guard[4], clipMin[4], vf0[4], one[4], two31[4];
         float itof[4][4], ftoi[4][4];
+        uint32_t statLanes[16][4]; // [lanes]: the sign bits that count, a byte for each
+        uint32_t statBits[16];     // what the status flags gain: bit 0 no zero, 1 no negative, 2 and 3 the same for the product
     };
     Pool g_pool = []
     {
@@ -96,10 +98,18 @@ namespace
         for (int i = 0; i < 4; ++i)
         {
             p.maxPos[i] = 0x7F7FFFFFu; p.maxNeg[i] = 0xFF7FFFFFu; p.sign[i] = 0x80000000u; p.absm[i] = 0x7FFFFFFFu;
-            p.ones[i] = 0xFFFFFFFFu; p.k23[i] = 23u; p.clipMin[i] = 0x007FFFFFu; p.vf0[i] = i == 3 ? 0x3F800000u : 0u;
+            p.exponent[i] = 0x7F800000u; p.guard[i] = 0xFFFFFF80u; p.clipMin[i] = 0x007FFFFFu; p.vf0[i] = i == 3 ? 0x3F800000u : 0u;
             p.one[i] = 0x3F800000u; p.two31[i] = 0x4F000000u;
             const float s[4] = {1.0f, 16.0f, 4096.0f, 32768.0f};
             for (int k = 0; k < 4; ++k) { p.itof[k][i] = 1.0f / s[k]; p.ftoi[k][i] = s[k]; }
+            for (uint32_t lanes = 0; lanes < 16u; ++lanes)
+                for (uint32_t c = 0; c < 4u; ++c)
+                    if (lanes & (1u << c)) p.statLanes[lanes][i] |= 0x80u << (c * 8u);
+        }
+        for (uint32_t none = 0; none < 16u; ++none)
+        {
+            const uint32_t result = ~none & 3u, product = (~none >> 2) & 3u;
+            p.statBits[none] = result | ((result | product) << 6);
         }
         return p;
     }();
@@ -474,27 +484,23 @@ struct VuJitAccess
             clean[reg] = isClean ? static_cast<uint8_t>(clean[reg] | dest) : static_cast<uint8_t>(clean[reg] & ~dest);
         }
 
-        // PS2 adder: the smaller operand loses the bits that fall off the larger one. Clobbers xmm4-7.
+        // PS2 adder: of the smaller operand only the bits down to one below the larger one's last count, and none at all
+        // from 25 places on. Clobbers xmm4-7.
         void ps2Add(const Xmm &dst, const Xmm &a, const Xmm &b)
         {
-            const Xmm d(4), m(5), n(6), t(7);
-            vpslld(d, a, 1); vpsrld(d, d, 24);
-            vpslld(t, b, 1); vpsrld(t, t, 24);
+            const Xmm d(4), mask(5), small(6), t(7);
+            vpand(d, a, pool(g_pool.exponent));
+            vpand(t, b, pool(g_pool.exponent));
             vpsubd(d, d, t);
-            vmovdqa(t, pool(g_pool.ones));
-            vpaddd(m, d, t);
-            vpxor(n, d, t);
-            // negative counts are huge when unsigned and would clear everything: clamp them to 0
-            vpxor(d, d, d);
-            vpmaxsd(m, m, d);
-            vpmaxsd(n, n, d);
-            vpcmpgtd(d, m, pool(g_pool.k23)); vpor(m, m, d);
-            vpcmpgtd(d, n, pool(g_pool.k23)); vpor(n, n, d);
-            vpsllvd(m, t, m);
-            vpsllvd(n, t, n);
-            vandps(m, m, b);
-            vandps(n, n, a);
-            vaddps(dst, n, m);
+            vpsrad(d, d, 23);
+            vblendvps(small, b, a, d); // where the difference is negative
+            vblendvps(t, a, b, d);
+            vpabsd(d, d);
+            vmovdqa(mask, pool(g_pool.guard));
+            vpsllvd(mask, mask, d);
+            vpsrad(mask, mask, 8);
+            vandps(small, small, mask);
+            vaddps(dst, t, small);
         }
 
         // Leaves the result in xmm0 and returns the target: -1 none, 0..31 VF, 32 ACC
@@ -634,33 +640,23 @@ struct VuJitAccess
         // xmm0 result, xmm3 product when there is one; "and" word 0xFF0, "or" word from the Z and S flags
         void statusFlags(uint8_t dest, bool product, size_t where)
         {
-            const uint8_t lanes = rev4(dest);
+            // Four classes, a dword of lane signs for each: zero and negative, of the result and of the product.
             vxorps(xmm2, xmm2, xmm2);
-            const auto zs = [&](const Xmm &v, const Reg32 &out, const Reg32 &tmp)
-            {
-                vcmpeqps(xmm1, v, xmm2);
-                vmovmskps(tmp, xmm1);
-                xor_(out, out);
-                and_(tmp, lanes);
-                neg(tmp);            // carry when any lane is zero
-                adc(out, 0);
-                vmovmskps(tmp, v);
-                and_(tmp, lanes);
-                neg(tmp);
-                sbb(tmp, tmp);
-                and_(tmp, 2);
-                or_(out, tmp);
-            };
-            zs(xmm0, eax, ecx);
-            mov(edx, eax);
+            vcmpeqps(xmm1, xmm0, xmm2);
+            vpackssdw(xmm1, xmm1, xmm0);
             if (product)
             {
                 vmovaps(xmm3, ptr[r12 + offsetof(JitCtx, spill)]);
-                zs(xmm3, esi, ecx);
-                or_(edx, esi);
+                vcmpeqps(xmm4, xmm3, xmm2);
+                vpackssdw(xmm4, xmm4, xmm3);
+                vpacksswb(xmm1, xmm1, xmm4);
             }
-            shl(edx, 6);
-            or_(eax, edx);
+            else
+                vpacksswb(xmm1, xmm1, xmm1);
+            vpand(xmm1, xmm1, pool(g_pool.statLanes[rev4(dest)]));
+            vpcmpeqd(xmm1, xmm1, xmm2);
+            vmovmskps(eax, xmm1);
+            mov(eax, ptr[r14 + rax * 4 + static_cast<uint32_t>(offsetof(Pool, statBits))]);
             mov(cx32(where), 0xFF0u);
             mov(cx32(where + 4u), eax);
         }
