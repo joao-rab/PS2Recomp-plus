@@ -1937,9 +1937,10 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
     uint32_t asp = (chcr >> 4u) & 0x3u;
     const bool tagInterrupts = (chcr & (1u << 7)) != 0u;
 
+    std::vector<uint8_t> tagBytes, data;
     for (int tags = 0; tags < 65536; ++tags)
     {
-        std::vector<uint8_t> tagBytes;
+        tagBytes.clear();
         if (!appendDmaSource(tadr, 16u, tagBytes))
             break;
         uint64_t tag = 0;
@@ -1987,7 +1988,7 @@ bool PS2Memory::processToScratchpadChain(uint32_t chcr)
             break;
         }
 
-        std::vector<uint8_t> data;
+        data.clear();
         if (tagQwc != 0u && !appendDmaSource(madr, tagQwc * 16u, data))
             break;
         for (size_t offset = 0; offset < data.size(); offset += 16u)
